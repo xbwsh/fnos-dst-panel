@@ -1,12 +1,4 @@
 export function bindControls(root,catalogText,showEditor,refresh,requestConfirm,readRoomPassword){
-// fnOS currently exposes this control only in the same-origin desktop shell.
-function maximizeOwnWindow(frame){
- const host=frame?.closest('.trim-ui__app-layout--window')
- if(!host||host.classList.contains('!h-full')||host.classList.contains('!rounded-none'))return
- const button=host.querySelector('.app-layout-header-maximize')
- if(button&&button.closest('.trim-ui__app-layout--window')===host)button.click()
-}
-if(window.frameElement)window.addEventListener('load',()=>requestAnimationFrame(()=>maximizeOwnWindow(window.frameElement)),{once:true})
 const el=id=>root.getElementById(id),put=(id,v)=>el(id).textContent=v
 let editing=null,roomSeq=0,saving=false
 let globalRev='',openedRev='',sharedCount=0

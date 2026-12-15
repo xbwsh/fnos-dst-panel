@@ -58,7 +58,7 @@
 .backup-action { border-radius: var(--dst-radius-control); }
 ```
 
-Naive UI 在 [App.vue](../frontend/src/App.vue) 的 `themeOverrides` 统一映射。新增组件优先继承 common，组件库默认值与上表冲突时在该映射内按角色覆盖。避免在业务组件里写固定圆角、局部重定义令牌或使用 Tailwind 的 `rounded-*`。飞牛窗口最大化逻辑只读取宿主类名，不修改宿主样式。
+Naive UI 在 [App.vue](../frontend/src/App.vue) 的 `themeOverrides` 统一映射。新增组件优先继承 common，组件库默认值与上表冲突时在该映射内按角色覆盖。避免在业务组件里写固定圆角、局部重定义令牌或使用 Tailwind 的 `rounded-*`。应用只适配当前可用空间，窗口大小和最大化状态由飞牛桌面管理。
 
 ## 提交前验证
 

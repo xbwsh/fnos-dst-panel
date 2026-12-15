@@ -12,7 +12,10 @@ let poll
 let response={installed:false,missing:'',ld32:true,status:'',logs:[]}
 const context=vm.createContext({
   document:{getElementById:id=>nodes[id],createElement:make,addEventListener(){}},
-  window:{scrollTo(){},addEventListener(){}},clearTimeout(){poll=null},setTimeout(fn){poll=fn},
+  window:{
+    scrollTo(){},addEventListener(){},
+    get frameElement(){assert.fail('面板不应访问飞牛宿主窗口控件')}
+  },clearTimeout(){poll=null},setTimeout(fn){poll=fn},
   fetch:async(url,opts)=>{
     calls.push([url,opts])
     return {status:200,ok:true,headers:{get:()=> 'application/json'},json:async()=>response}
@@ -229,11 +232,6 @@ assert.throws(()=>run("importWorld({version:1,Master:{day:'xxx'},Caves:{}})"),/�
 run("importWorld({version:1,Master:{world_size:'huge'},Caves:{}})")
 assert.equal(nodes.worldGrid.children.length,2)
 assert.equal(run("phaseText('')"),'已关闭')
-let maximized=false,clicks=0
-const host={classList:{contains:k=>maximized&&k==='!h-full'},querySelector:()=>({closest:()=>host,click(){clicks++;maximized=true}})}
-context.frame={closest:()=>host}
-run('maximizeOwnWindow(frame);maximizeOwnWindow(frame);maximizeOwnWindow(null)')
-assert.equal(clicks,1)
 Object.assign(nodes.deleteRoom,{showModal(){this.open=true},close(){this.open=false;this.onclose()}})
 run("askDelete(room)")
 assert.ok(!nodes.deleteRoom.open)
