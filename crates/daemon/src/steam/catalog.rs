@@ -146,6 +146,7 @@ pub fn request(root: &Path, input: &str) -> R<String> {
         CACHE.lock().unwrap().clear();
         WEB_POOL.reset(generation);
         API_POOL.reset(generation);
+        SEARCH_POOL.reset(generation);
         *HEALTH.lock().unwrap() = Health {
             last: Some(Instant::now()),
             ..Default::default()
@@ -307,12 +308,13 @@ fn mark_cache(text: &str, age: u64, reason: &str) -> String {
 }
 static WEB_POOL: Pool = Pool::new(COMMUNITY);
 static API_POOL: Pool = Pool::new(API);
+static SEARCH_POOL: Pool = Pool::new(API);
 impl Kind {
     fn pool(self) -> &'static Pool {
-        if self == Self::Browse {
-            &WEB_POOL
-        } else {
-            &API_POOL
+        match self {
+            Self::Browse => &WEB_POOL,
+            Self::Details => &API_POOL,
+            Self::Search => &SEARCH_POOL,
         }
     }
 }
@@ -418,6 +420,37 @@ fn execute(kind: Kind, query: &str, cfg: &Settings, node: Option<IpAddr>) -> Res
         .and_then(|text| parse(text, kind).ok())
         .ok_or_else(|| fail("已连接，但返回内容无法识别"))
 }
+fn routes(
+    cfg: &Settings,
+    rank: impl FnOnce() -> Result<Vec<IpAddr>, String>,
+) -> Result<Vec<Option<IpAddr>>, String> {
+    let retry = cfg.policy.failover;
+    if !cfg.proxy.is_empty() || !cfg.policy.enabled {
+        return Ok(vec![None; if retry { 2 } else { 1 }]);
+    }
+    // Reserve the final attempt for normal hostname resolution only when permitted.
+    let fallback = retry && matches!(cfg.policy.dns.as_str(), "smart" | "system");
+    let ips = match rank() {
+        Ok(ips) => ips,
+        Err(_) if fallback => return Ok(vec![None]),
+        Err(e) => return Err(e),
+    };
+    let limit = if !retry {
+        1
+    } else if fallback {
+        2
+    } else {
+        3
+    };
+    let mut targets: Vec<_> = ips.into_iter().take(limit).map(Some).collect();
+    if fallback {
+        targets.push(None);
+    } else if retry && targets.len() == 1 {
+        targets.push(targets[0]);
+    }
+    Ok(targets)
+}
+
 fn fetch(
     kind: Kind,
     query: &str,
@@ -426,30 +459,21 @@ fn fetch(
     generation: u64,
 ) -> Result<J, String> {
     let label = kind.label();
-    let optimized = cfg.proxy.is_empty() && cfg.policy.enabled;
-    let route = if !cfg.proxy.is_empty() {
-        "指定代理"
-    } else if optimized {
-        "优选直连"
-    } else {
-        "系统直连"
-    };
-    let mut targets = if optimized {
-        kind.pool()
-            .ranked(&cfg.policy.dns, generation, probe)
-            .map_err(|msg| format!("{label} · {msg}"))?
-            .into_iter()
-            .map(Some)
-            .collect::<Vec<_>>()
-    } else {
-        vec![None]
-    };
-    if targets.len() == 1 {
-        targets.push(targets[0])
-    }
-    let limit = if cfg.policy.failover { 3 } else { 1 };
+    let targets = routes(cfg, || {
+        kind.pool().ranked(&cfg.policy.dns, generation, probe)
+    })
+    .map_err(|msg| format!("{label} · {msg}"))?;
     let mut last = String::new();
-    for (n, ip) in targets.into_iter().take(limit).enumerate() {
+    for (n, ip) in targets.into_iter().enumerate() {
+        let route = if ip.is_some() {
+            "优选直连"
+        } else if !cfg.proxy.is_empty() {
+            "指定代理"
+        } else if cfg.policy.enabled {
+            "系统直连回退"
+        } else {
+            "系统直连"
+        };
         if n > 0 {
             thread::sleep(Duration::from_millis(350))
         }
@@ -544,7 +568,7 @@ fn check_all(cfg: Settings, generation: u64) -> R<()> {
                 } else {
                     "trend\n1\n"
                 };
-                let mut result = match fetch(kind, query, &cfg, kind != Kind::Search, generation) {
+                let mut result = match fetch(kind, query, &cfg, true, generation) {
                     Ok(v) => object! {ms:v["ms"].clone(),route:v["route"].clone(),error:""},
                     Err(e) => object! {error:e},
                 };
@@ -598,6 +622,28 @@ pub fn schedule(root: PathBuf) {
                 }
             }
         });
+}
+
+#[test]
+fn independent_api_routes() {
+    assert!(!std::ptr::eq(Kind::Details.pool(), Kind::Search.pool()));
+    let mut cfg = Settings::default();
+    let ip: IpAddr = "1.1.1.1".parse().unwrap();
+    let unavailable = || Err("timeout".to_string());
+    assert_eq!(routes(&cfg, unavailable).unwrap(), vec![None]);
+    assert_eq!(
+        routes(&cfg, || Ok(vec![ip; 3])).unwrap(),
+        vec![Some(ip), Some(ip), None]
+    );
+    cfg.policy.failover = false;
+    assert!(routes(&cfg, unavailable).is_err());
+    assert_eq!(routes(&cfg, || Ok(vec![ip; 3])).unwrap(), vec![Some(ip)]);
+    cfg.policy.failover = true;
+    cfg.policy.dns = "ali".into();
+    assert!(routes(&cfg, unavailable).is_err());
+    cfg.proxy = "http://proxy.lan:8080".into();
+    assert_eq!(routes(&cfg, || panic!()).unwrap(), vec![None, None]);
+    assert!(!status_error(403).retry);
 }
 
 #[test]

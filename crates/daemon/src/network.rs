@@ -189,6 +189,7 @@ fn candidates(host: &'static str, mode: &str) -> Vec<(IpAddr, &'static str)> {
         batches.push(item)
     }
     let mut nodes = vec![];
+    batches.sort_by_key(|(name, _)| *name != "系统 DNS");
     for i in 0..8 {
         for (source, ips) in &batches {
             if let Some(ip) = ips.get(i) {
