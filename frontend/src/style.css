@@ -91,7 +91,6 @@ dd,.detail b{text-align:right;overflow-wrap:anywhere}
 article p,details{font-size:14px;margin-top:10px}
 summary{cursor:pointer;color:var(--accent)}
 .shell select{background:var(--card);border:1px solid var(--line);border-radius:var(--dst-radius-control);padding:8px 12px;max-width:100%}
-.trend{height:100px;width:100%;margin-top:15px;background:var(--bg);color:var(--accent);border-radius:var(--dst-radius-detail)}
 @media(max-width:500px){nav svg{display:none}nav a{font-size:12px;padding:7px 4px}}
 
 @media(prefers-reduced-motion:no-preference){

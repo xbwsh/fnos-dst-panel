@@ -509,7 +509,8 @@ case "$command" in
 "local k="*"print(k..'B')"*)
  marker=$(echo "$command" | cut -d "'" -f 2)
  echo "$marker"R
- echo "$marker"T\|60\|60000\|1234\|1
+ echo "$marker"W\|6\|autumn\|day\|1234
+ echo "$marker"T\|60\|60000\|\|1
  echo "$marker"B
  if test "$9" = Master && ! test -f "$dir/kicked"; then
    echo "$marker"'KU_ab-CD|e69dbe|77696c736f6e'
@@ -684,6 +685,9 @@ echo saved >> "$dir/saves"
         std::fs::remove_file("/tmp/crash-solo").unwrap();
         wait_for("\"phase\":\"running\"", 1);
         assert!(job("history", 200).contains("1234"));
+        let metrics = request(rooms, admin, 200);
+        assert!(metrics.contains(r#""day":7,"season":"autumn","period":"day""#));
+        assert!(metrics.contains(r#""sampleState":"#));
         job("lua-test", 200);
         job("lua-test", 409);
         assert!(store(&format!("delete\n2\n{rev}\n测试双层"), 409).contains("停止"));

@@ -7,8 +7,17 @@ export interface Metric {
   samples:number
   slow:number
   luaUs:number|null
+  sampleState:string
+  online:number|null
+  consoleAge:number|null
+  clockAge:number|null
+  validAge:number|null
+  rosterAge:number|null
+  day:number|null
+  season:string
+  period:string
 }
-export type History=Partial<Record<Metric['world'],[number,number|null,number|null,number|null,number|null][]>>
+export type History=Partial<Record<Metric['world'],[number,number|null,number|null,number|null,number|null,number|null][]>>
 export interface Benchmark {
   busy:boolean
   wait:number
@@ -17,6 +26,9 @@ export interface Benchmark {
 export interface Room {
   rev:string
   metrics:Metric[]
+  cpu:number|null
+  rss:number|null
+  uptime:number
   token:boolean
   locked:boolean
   id:number

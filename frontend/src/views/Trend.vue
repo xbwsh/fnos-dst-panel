@@ -1,28 +1,68 @@
 <script setup lang="ts">
-import {computed} from 'vue'
+import {computed,onMounted,onBeforeUnmount,ref,watch} from 'vue'
+import {init,use,type ECharts} from 'echarts/core'
+import {LineChart} from 'echarts/charts'
+import {GridComponent,TooltipComponent} from 'echarts/components'
+import {CanvasRenderer} from 'echarts/renderers'
 import type {History} from '../api'
-const props=defineProps<{data:NonNullable<History['Master']>,index:1|2|3|4}>()
+use([LineChart,GridComponent,TooltipComponent,CanvasRenderer])
+const props=defineProps<{data:NonNullable<History['Master']>,index:1|2|3|4|5,minutes:number}>()
+const labels=['','CPU','内存','模拟速度','实体数','在线玩家']
+const unit=computed(()=>['','%',' MiB','%','',' 人'][props.index])
 const graph=computed(()=>{
-  const values=props.data.map(p=>p[props.index])
-  const peak=Math.max(1,...values.map(x=>x??0))
-  const span=Math.max(60,props.data[0]?.[0]??0)
-  let path='',drawing=false
-  props.data.forEach((point,i)=>{
-    const y=values[i]
-    if(y==null){drawing=false;return}
-    if(i&&props.data[i-1][0]-point[0]>16)drawing=false
-    path+=(drawing?'L':'M')+(400-point[0]*400/span).toFixed(1)+' '+(94-y*88/peak).toFixed(1)+' '
-    drawing=true
-  })
-  return {path,span,peak,count:values.filter(v=>v!=null).length}
+  const points:[number,number|null][]=[]
+  let last:number|undefined,peak:number|null=null
+  for(const p of props.data){
+    if(p[0]>props.minutes*60)continue
+    if(last!=null&&last-p[0]>16)points.push([-(last+p[0])/2,null])
+    const raw=p[props.index]
+    const value=raw==null?null:props.index===2?+(raw/1024).toFixed(1):raw
+    if(value!=null)peak=Math.max(peak??value,value)
+    points.push([-p[0],value])
+    last=p[0]
+  }
+  return {points,peak}
 })
+const host=ref<HTMLDivElement>()
+let chart:ECharts|undefined,observer:ResizeObserver|undefined,theme:MutationObserver|undefined
+function draw(){
+  if(!chart||!host.value)return
+  const css=getComputedStyle(host.value)
+  const color=(v:string)=>css.getPropertyValue(v).trim()
+  chart.setOption({
+    animation:false,grid:{left:8,right:14,top:18,bottom:6,containLabel:true},
+    tooltip:{trigger:'axis',renderMode:'richText',confine:true,
+      valueFormatter:(v:number|null)=>v==null?'无数据':v+unit.value},
+    xAxis:{type:'value',min:-props.minutes*60,max:0,interval:props.minutes===5?60:props.minutes===15?300:props.minutes*10,
+      axisLabel:{color:color('--sub'),hideOverlap:true,formatter:(v:number)=>v===0?'现在':-v/60+' 分前'},
+      axisPointer:{label:{formatter:(p:{value:number})=>Math.round(-p.value)+' 秒前'}},
+      splitLine:{show:false},axisLine:{lineStyle:{color:color('--line')}}},
+    yAxis:{type:'value',min:0,minInterval:props.index>=4?1:0.1,splitNumber:3,
+      axisLabel:{color:color('--sub')},splitLine:{lineStyle:{color:color('--line')}}},
+    series:[{name:labels[props.index],type:'line',data:graph.value.points,connectNulls:false,
+      symbol:'circle',symbolSize:graph.value.points.length>90?2:4,showSymbol:true,itemStyle:{color:color('--accent')},areaStyle:{opacity:0.07}}]
+  },true)
+}
+onMounted(()=>{
+  chart=init(host.value!)
+  observer=new ResizeObserver(()=>chart?.resize())
+  observer.observe(host.value!)
+  const shell=host.value!.closest('.shell')
+  if(shell){theme=new MutationObserver(draw);theme.observe(shell,{attributes:true,attributeFilter:['class']})}
+  draw()
+})
+watch(graph,draw)
+onBeforeUnmount(()=>{observer?.disconnect();theme?.disconnect();chart?.dispose()})
 </script>
 <template>
-<template v-if="graph.count>1">
-<svg class="trend" role="img" aria-label="最近一小时内的采样趋势" viewBox="0 0 400 100" preserveAspectRatio="none">
-  <path :d="graph.path" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke"/>
-</svg>
-<div class="flex justify-between"><small>{{Math.ceil(graph.span/60)}} 分钟前</small><small>峰值 {{index===2?(graph.peak/1024).toFixed(1)+' MiB':([1,3].includes(index)?graph.peak.toFixed(1)+'%':graph.peak)}}</small><small>现在</small></div>
+<div class="chart">
+ <div ref="host" class="plot" role="img" :aria-label="labels[index]+'最近'+minutes+'分钟趋势'"></div>
+ <small v-if="graph.peak==null" class="empty">这段时间没有{{labels[index]}}数据</small>
+</div>
+<small v-if="graph.peak!=null">{{labels[index]}}峰值 {{graph.peak}}{{unit}}</small>
 </template>
-<small v-else>等待更多有效样本</small>
-</template>
+<style scoped>
+.chart{position:relative;margin-top:12px}
+.plot{height:178px;width:100%}
+.empty{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none}
+</style>

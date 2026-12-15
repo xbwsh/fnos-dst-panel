@@ -17,6 +17,10 @@ async function test(browser){
  let holdSnapshot
  await page.route('**/*',async route=>{
   const path=new URL(route.request().url()).pathname.slice('/app/dstpanel/'.length)
+  if(path==='api/rooms'&&route.request().postData()?.endsWith('\nhistory')){
+    const points=Array.from({length:145},(_,i)=>[(144-i)*6,+(26+6*Math.sin(i/7)+i%4).toFixed(1),730112,99,1234,2])
+    return route.fulfill({json:{history:{Master:points,Caves:points.map(p=>[p[0],+(p[1]/6).toFixed(1),480000,null,650,0])}}})
+  }
   if(path==='api/steam/scan'){scanned=true;scanCount++;return route.fulfill({json:{busy:true}})}
   const checkedAt=scanned?Math.floor(Date.now()/1000):0
   if(path==='api/rooms'&&route.request().postData()==='password\n1\nabc'){
@@ -196,7 +200,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.4.5.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.5.0.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -256,7 +260,7 @@ async function test(browser){
    assert.ok(layout.columns>=min&&layout.width<400)
    if(width===1920){
      await page.locator('.worldCard img').first().evaluate(img=>img.decode())
-     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.4.5.png'})
+     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.5.0.png'})
      await page.locator('#worldSearch').fill('season_start')
      await page.locator('#generation').click()
      await page.locator('#worldSearch').fill('season_start')
@@ -314,7 +318,7 @@ async function test(browser){
    await page.setViewportSize({width,height})
    const card=page.locator('#jitPanel')
    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
-   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.4.5-'+width+'.png'})
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.5.0-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
@@ -429,6 +433,31 @@ async function test(browser){
  assert.equal(await page.getByLabel('监控房间').inputValue(),'1')
  assert.ok(page.url().includes('tab=monitor'))
  assert.ok(await page.evaluate(()=>document.body.scrollWidth<=innerWidth))
+ const main={world:'Master',cpu:32,rss:730112,entities:1234,speed:99,samples:20,slow:0,sampleState:'ok',day:28,season:'winter',period:'dusk',online:2,consoleAge:2,validAge:2,clockAge:2,rosterAge:2}
+ const cave={...main,world:'Caves',online:0,speed:null,cpu:5,rss:480000,entities:650,samples:0,sampleState:'empty',validAge:null}
+ Object.assign(room,{reverted:false,metrics:[main,cave],uptime:8520,cpu:37,rss:1210112})
+ await refresh.click()
+ await page.getByText('无人在线',{exact:true}).waitFor()
+ await page.getByText('流畅',{exact:true}).waitFor()
+ await page.locator('.worlds canvas').first().waitFor()
+ assert.ok(await page.evaluate(()=>document.body.scrollWidth<=innerWidth))
+ await page.setViewportSize({width:1440,height:1000})
+ await page.emulateMedia({colorScheme:'light'})
+ await page.locator('.shell:not(.dark)').waitFor()
+ await page.waitForTimeout(350)
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.5.0.png',fullPage:true})
+ for(const n of ['5','15','30','60'])await page.getByLabel('趋势时间范围').selectOption(n)
+ for(const i of ['1','2','3','4','5'])await page.getByLabel('趋势指标').selectOption(i)
+ await page.getByText('玩家峰值 2 人').waitFor()
+ await page.locator('.diagnosis summary').last().click()
+ for(const [state,text] of [['timer','计时接口异常'],['timeout','计时采样超时'],['console','控制台未响应'],['paused','已暂停'],['stalled','模拟未推进']]){
+   cave.sampleState=state
+   await refresh.click()
+   await page.locator('.worlds .badge').filter({hasText:text}).waitFor()
+ }
+ await page.getByLabel('趋势指标').selectOption('1')
+ await page.getByText('CPU峰值 5.8%').waitFor()
+ await page.setViewportSize({width:390,height:820})
  rooms.push({...room,id:2,name:'测试二号',port:11001,caves:false})
  await click('运行概览')
  await page.getByLabel('刷新',{exact:true}).click()

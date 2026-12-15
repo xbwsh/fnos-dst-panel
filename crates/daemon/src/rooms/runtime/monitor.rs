@@ -10,15 +10,31 @@ pub(super) struct Monitor {
     lua_test: Option<Instant>,
     pending_test: bool,
 }
+struct Point {
+    at: Instant,
+    cpu: Option<f64>,
+    rss: Option<u64>,
+    speed: Option<f64>,
+    entities: Option<u64>,
+    online: Option<u64>,
+}
 #[derive(Default)]
 struct Shard {
+    world_info: Option<(Instant, u64, String, String)>,
+    entity_at: Option<Instant>,
+    timing_error: bool,
+    timed: bool,
+    paused: bool,
+    status: &'static str,
+    console: Option<Instant>,
+    last_valid: Option<Instant>,
     clock: Option<(Instant, f64, u64)>,
     entities: Option<u64>,
     speed: Option<f64>,
     slow: u32,
     samples: u32,
     lua_us: Option<u64>,
-    history: VecDeque<(Instant, String)>,
+    history: VecDeque<Point>,
     mapped: bool,
     loader: Option<&'static str>,
     current_vm: Option<(Instant, &'static str)>,
@@ -135,48 +151,119 @@ fn decode(s: &str) -> Option<String> {
     String::from_utf8(raw).ok()
 }
 impl Shard {
-    fn metrics(&self) -> String {
-        let current = self
-            .clock
-            .is_some_and(|(t, _, _)| t.elapsed() < Duration::from_secs(16));
-        let ratio = self.speed.filter(|_| current);
+    // Start each row from /proc even if the game console never answers.
+    fn begin_point(&mut self, now: Instant) {
+        if self.history.len() >= 600 {
+            self.history.pop_front();
+        }
+        self.history.push_back(Point {
+            at: now,
+            cpu: self.cpu,
+            rss: self.rss,
+            speed: None,
+            entities: None,
+            online: None,
+        });
+        self.paused = false;
+        self.timed = false;
+    }
+    fn metrics(&self, uptime: u64) -> String {
+        let age = |t: Option<Instant>| t.map(|v| v.elapsed().as_secs());
+        let fresh = |t: Option<Instant>| age(t).is_some_and(|a| a < 16);
+        let at = self.clock.map(|c| c.0);
+        let current = fresh(at) && !self.timing_error;
+        let state = if !fresh(self.console) && uptime >= 16 {
+            "console"
+        } else if self.timing_error {
+            "timer"
+        } else if !current && (at.is_some() || uptime >= 16) {
+            "timeout"
+        } else if !current {
+            "initial"
+        } else {
+            self.status
+        };
+        let info = self.world_info.as_ref().filter(|x| fresh(Some(x.0)));
         format!(
-            r#""cpu":{},"rss":{},"entities":{},"speed":{},"slow":{},"samples":{},"luaUs":{}"#,
+            r#""cpu":{},"rss":{},"entities":{},"speed":{},"slow":{},"samples":{},"luaUs":{},"sampleState":"{state}","online":{},"consoleAge":{},"clockAge":{},"validAge":{},"rosterAge":{},"day":{},"season":{},"period":{}"#,
             number(self.cpu),
             memory(self.rss),
-            memory(self.entities.filter(|_| current)),
-            number(ratio),
+            memory(self.entities.filter(|_| fresh(self.entity_at))),
+            number(self.speed.filter(|_| current)),
             if current { self.slow } else { 0 },
             if current { self.samples } else { 0 },
-            memory(self.lua_us)
+            memory(self.lua_us),
+            memory(self.fresh().then_some(self.players.len() as u64)),
+            memory(age(self.console)),
+            memory(age(at)),
+            memory(age(self.last_valid)),
+            memory(age(self.received)),
+            memory(info.map(|i| i.1)),
+            quote(info.map_or("", |i| &i.2)),
+            quote(info.map_or("", |i| &i.3))
         )
     }
+    fn entity(&mut self, value: Option<&str>, now: Instant) {
+        self.entities = value.and_then(|v| v.parse().ok());
+        self.entity_at = Some(now);
+        if let Some(p) = self.history.back_mut() {
+            p.entities = self.entities;
+        }
+    }
+    fn bad_timer(&mut self) {
+        self.timing_error = true;
+        self.speed = None;
+        self.samples = 0;
+        self.slow = 0;
+    }
     fn timing(&mut self, input: &str, now: Instant) {
-        let mut parts = input.split('|');
-        let Some(game) = parts
+        let mut fields = input.split('|');
+        let game = fields
             .next()
             .and_then(|v| v.parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v >= 0.)
-        else {
+            .filter(|v| v.is_finite() && *v >= 0.);
+        let real = fields.next().and_then(|v| v.parse::<u64>().ok());
+        let entities = fields.next();
+        let online = fields.next().and_then(|v| v.parse::<u32>().ok());
+        let (Some(game), Some(real), Some(online)) = (game, real, online) else {
+            self.bad_timer();
             return;
         };
-        let Some(real) = parts.next().and_then(|v| v.parse::<u64>().ok()) else {
-            return;
-        };
-        self.entities = parts.next().and_then(|v| v.parse().ok());
-        let online = parts.next().and_then(|v| v.parse::<u32>().ok());
-        self.speed = self.clock.and_then(|(t, g, r)| {
-            let elapsed = real.checked_sub(r)?;
-            if now.duration_since(t) > Duration::from_secs(16)
+        // Current probes send entities independently. Accept older combined frames too.
+        if entities.is_some_and(|v| !v.is_empty()) {
+            self.entity(entities, now);
+        }
+        let previous = self.clock.replace((now, game, real));
+        self.speed = None;
+        self.status = if online == 0 {
+            "empty"
+        } else if self.paused {
+            "paused"
+        } else if self.timing_error {
+            "initial"
+        } else if let Some((t, g, r)) = previous {
+            let elapsed = real.saturating_sub(r);
+            if now.duration_since(t) >= Duration::from_secs(16)
                 || !(3000..=16000).contains(&elapsed)
-                || game <= g
-                || online? == 0
+                || game < g
             {
-                return None;
+                "interval"
+            } else if game == g {
+                "stalled"
+            } else {
+                let speed = (game - g) * 100000. / elapsed as f64;
+                if speed > 200. {
+                    "interval"
+                } else {
+                    self.speed = Some(speed);
+                    self.last_valid = Some(now);
+                    "ok"
+                }
             }
-            let speed = (game - g) * 100000. / elapsed as f64;
-            (speed <= 200.).then_some(speed)
-        });
+        } else {
+            "initial"
+        };
+        self.timing_error = false;
         self.samples = if self.speed.is_some() {
             self.samples.saturating_add(1)
         } else {
@@ -187,20 +274,10 @@ impl Shard {
         } else {
             0
         };
-        self.clock = Some((now, game, real));
-        if self.history.len() >= 600 {
-            self.history.pop_front();
+        if let Some(p) = self.history.back_mut() {
+            p.speed = self.speed;
+            p.online = Some(online.into());
         }
-        self.history.push_back((
-            now,
-            format!(
-                "{},{},{},{}",
-                number(self.cpu),
-                memory(self.rss),
-                number(self.speed),
-                memory(self.entities)
-            ),
-        ));
     }
     fn fresh(&self) -> bool {
         self.received
@@ -244,8 +321,34 @@ impl Shard {
         if prefix.contains("local k=") {
             return;
         }
+        self.console = Some(Instant::now());
         match payload.trim_end() {
-            v if v.starts_with("T|") => self.timing(&v[2..], Instant::now()),
+            "P" => self.paused = true,
+            "X" if !self.timed => {
+                self.timed = true;
+                self.bad_timer();
+            }
+            v if v.starts_with("W|") => {
+                let mut f = v[2..].split('|');
+                let day = f
+                    .next()
+                    .and_then(|x| x.parse::<u64>().ok())
+                    .and_then(|d| d.checked_add(1));
+                let season = f.next().unwrap_or("");
+                let phase = f.next().unwrap_or("");
+                let now = Instant::now();
+                self.entity(f.next(), now);
+                if let Some(day) = day {
+                    if season.len() <= 32 && phase.len() <= 32 {
+                        self.world_info = Some((now, day, season.into(), phase.into()));
+                    }
+                }
+            }
+            v if v.starts_with("T|") && !self.timed => {
+                self.timed = true;
+                self.timing(&v[2..], Instant::now())
+            }
+            v if v.starts_with("T|") || v == "X" => {}
             v if v.starts_with("L|") => {
                 self.lua_us = v[2..].split('|').next().and_then(|s| s.parse().ok())
             }
@@ -280,6 +383,9 @@ impl Shard {
             "B" => self.pending = Some(BTreeMap::new()),
             "E" => {
                 if let Some(records) = self.pending.take() {
+                    if let Some(p) = self.history.back_mut() {
+                        p.online = Some(records.len() as u64);
+                    }
                     self.players = records;
                     self.received = Some(Instant::now());
                     self.request.clear();
@@ -473,9 +579,18 @@ impl Monitor {
                 let points = s
                     .history
                     .iter()
-                    .filter_map(|(time, values)| {
-                        let age = time.elapsed().as_secs();
-                        (age < 3600).then(|| format!("[{age},{values}]"))
+                    .filter_map(|p| {
+                        let age = p.at.elapsed().as_secs();
+                        (age < 3600).then(|| {
+                            format!(
+                                "[{age},{},{},{},{},{}]",
+                                number(p.cpu),
+                                memory(p.rss),
+                                number(p.speed),
+                                memory(p.entities),
+                                memory(p.online)
+                            )
+                        })
                     })
                     .collect::<Vec<_>>()
                     .join(",");
@@ -500,6 +615,7 @@ impl Monitor {
         Ok(())
     }
     pub fn overview(&self) -> String {
+        let uptime = self.started.map_or(0, |t| t.elapsed().as_secs());
         let cpu: Option<f64> = self.shards.values().map(|x| x.cpu).sum();
         let rss: Option<u64> = self.shards.values().map(|x| x.rss).sum();
         let online = if self.complete() {
@@ -508,10 +624,10 @@ impl Monitor {
             "null".into()
         };
         format!(
-            r#""metrics":[{}],"masterVm":{},"cavesVm":{},"cpu":{},"rss":{},"online":{online}"#,
+            r#""uptime":{uptime},"metrics":[{}],"masterVm":{},"cavesVm":{},"cpu":{},"rss":{},"online":{online}"#,
             self.shards
                 .iter()
-                .map(|(name, s)| format!(r#"{{"world":"{name}",{}}}"#, s.metrics()))
+                .map(|(name, s)| format!(r#"{{"world":"{name}",{}}}"#, s.metrics(uptime)))
                 .collect::<Vec<_>>()
                 .join(","),
             quote(self.shards.get("Master").map_or("等待检测", Shard::engine)),
@@ -578,10 +694,11 @@ impl Monitor {
         for (name, child) in children {
             let shard = self.shards.entry(*name).or_default();
             sample(child.id(), shard);
-            let Some(stdin) = child.stdin.as_mut() else {
-                continue;
-            };
-            if let Some(id) = kick.as_deref().filter(|_| target.as_deref() == Some(*name)) {
+
+            if let (Some(stdin), Some(id)) = (
+                child.stdin.as_mut(),
+                kick.as_deref().filter(|_| target.as_deref() == Some(*name)),
+            ) {
                 // Only validated IDs from a fresh roster enter this fixed command.
                 let cmd=format!("for _,p in ipairs(AllPlayers) do if p.userid=='{id}' then TheNet:Kick(p.userid) end end\n");
                 notice = Some(if stdin.write_all(cmd.as_bytes()).is_ok() {
@@ -600,6 +717,9 @@ impl Monitor {
                 }
             }
             if probe {
+                shard.request.clear();
+                shard.commands.clear();
+                shard.begin_point(Instant::now());
                 let Ok(nonce) = generation() else { continue };
                 shard.request = format!("DSTP_{nonce}:");
                 shard.pending = None;
@@ -607,7 +727,7 @@ impl Monitor {
                 shard.check_log = Some(Instant::now());
             }
             // Feed one short command per worker tick, including when the VM is paused.
-            if let Some(cmd) = shard.commands.front() {
+            if let (Some(stdin), Some(cmd)) = (child.stdin.as_mut(), shard.commands.front()) {
                 match stdin.write_all(cmd.as_bytes()) {
                     Ok(()) => {
                         shard.commands.pop_front();
@@ -697,7 +817,7 @@ mod tests {
         let key = format!("DSTP_{}:", "a".repeat(32));
         for test in [false, true] {
             let cmd = commands(&key, test);
-            assert_eq!(cmd.len(), if test { 7 } else { 6 });
+            assert_eq!(cmd.len(), if test { 9 } else { 8 });
             assert!(cmd
                 .iter()
                 .all(|c| c.contains(&key) && c.ends_with('\n') && c.len() <= 255));
@@ -760,6 +880,7 @@ mod tests {
         let mut s = Shard::default();
         let t = Instant::now() - Duration::from_secs(30);
         for i in 0..4 {
+            s.begin_point(t + Duration::from_secs(i * 6));
             s.timing(
                 &format!("{}|{}|123|1", 5 * i, 6000 * i),
                 t + Duration::from_secs(i * 6),
@@ -767,15 +888,60 @@ mod tests {
         }
         assert_eq!(s.slow, 3);
         assert_eq!(s.entities, Some(123));
+        s.begin_point(t + Duration::from_secs(24));
         s.timing("15|24000|15|0", t + Duration::from_secs(24));
         assert_eq!(s.speed, None);
         assert_eq!(s.slow, 0);
+        s.begin_point(Instant::now());
         s.timing("21|30000|50|1", Instant::now());
         assert_eq!(s.speed, Some(100.));
         assert_eq!(s.history.len(), 6);
         s.request = "DSTP_01:".into();
         s.parse("DSTP_01:L|456|10");
         assert_eq!(s.lua_us, Some(456));
+    }
+    #[test]
+    fn independent_history_and_probe_diagnostics() {
+        let mut m = Monitor::new(false);
+        let s = m.shards.get_mut("Master").unwrap();
+        s.cpu = Some(23.0);
+        s.rss = Some(4096);
+        let now = Instant::now();
+        s.begin_point(now);
+        assert!(s.metrics(25).contains(r#""sampleState":"console""#));
+        assert!(m.history().contains(",23.0,4096,null,null,null]"));
+        let s = m.shards.get_mut("Master").unwrap();
+        s.request = "DSTP_n:".into();
+        s.parse("DSTP_n:W|5|summer|night|111");
+        s.parse("DSTP_n:X");
+        let info = s.metrics(25);
+        assert!(info.contains(r#""sampleState":"timer""#) && info.contains(r#""day":6"#));
+        s.begin_point(now);
+        s.parse("DSTP_n:T|10|5000||0");
+        assert_eq!(s.entities, Some(111));
+        assert_eq!(s.status, "empty");
+        s.begin_point(now);
+        s.parse("DSTP_n:P");
+        s.parse("DSTP_n:T|10|11000|112|1");
+        assert_eq!(s.status, "paused");
+        s.begin_point(now);
+        s.parse("DSTP_n:T|10|17000|112|1");
+        assert_eq!(s.status, "stalled");
+        s.begin_point(now);
+        s.parse("DSTP_n:T|16|23000|112|1");
+        s.parse("DSTP_n:T|16|23000|112|1");
+        assert_eq!(s.speed, Some(100.));
+        assert_eq!(s.samples, 1);
+        s.clock = Some((now - Duration::from_secs(17), 16., 23000));
+        let stale = s.metrics(25);
+        assert!(stale.contains(r#""sampleState":"timeout""#) && stale.contains(r#""speed":null"#));
+        s.begin_point(now);
+        s.parse("DSTP_n:T|22|29000||1");
+        assert_eq!(s.status, "interval");
+        for _ in 0..610 {
+            s.begin_point(now)
+        }
+        assert_eq!(s.history.len(), 600);
     }
     #[test]
     fn process_stats() {

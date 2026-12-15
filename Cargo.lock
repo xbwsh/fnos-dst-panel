@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "dst-daemon"
-version = "0.4.5"
+version = "0.5.0"
 dependencies = [
  "dst-dst",
  "dst-protocol",
@@ -13,18 +13,18 @@ dependencies = [
 
 [[package]]
 name = "dst-dst"
-version = "0.4.5"
+version = "0.5.0"
 
 [[package]]
 name = "dst-panel"
-version = "0.4.5"
+version = "0.5.0"
 dependencies = [
  "dst-protocol",
 ]
 
 [[package]]
 name = "dst-protocol"
-version = "0.4.5"
+version = "0.5.0"
 
 [[package]]
 name = "json"
