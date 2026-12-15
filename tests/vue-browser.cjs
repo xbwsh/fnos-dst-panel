@@ -28,6 +28,7 @@ async function test(browser){
   if(path==='api/snapshot' && holdSnapshot)await holdSnapshot
   if(data[path])return route.fulfill({json:data[path]})
   if(path==='icon.png')return route.fulfill({path:'packaging/fnos/ICON.PNG',contentType:'image/png'})
+  if(/^world-icons\/[a-zA-Z0-9_]+\.png$/.test(path)&&fs.existsSync('web/'+path))return route.fulfill({path:'web/'+path,contentType:'image/png'})
   if(path.startsWith('world-icons/'))return route.fulfill({status:204})
   return route.fulfill({path:'frontend/dist/'+(path||'index.html'),headers:{'Content-Security-Policy':csp}})
  })
@@ -182,7 +183,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.4.2.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.4.3.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -221,6 +222,44 @@ async function test(browser){
  await page.locator('.worldCard').first().waitFor()
  assert.equal(await page.evaluate(()=>document.documentElement.scrollHeight-innerHeight),0)
  const grid=page.locator('#worldGrid')
+ const checkWorld=async()=>{
+   const layout=await grid.evaluate(el=>{
+     const cards=Array.from(el.querySelectorAll('.worldCard'))
+     const first=cards[0]
+     return {
+       columns:getComputedStyle(el).gridTemplateColumns.split(' ').length,
+       width:first.offsetWidth,overflow:el.scrollWidth-el.clientWidth,
+       clipped:cards.some(c=>c.scrollWidth>c.clientWidth+1||c.querySelector('.worldStep').offsetWidth>240)
+     }
+   })
+   assert.equal(layout.overflow,0)
+   assert.equal(layout.clipped,false)
+   return layout
+ }
+ for(const [width,height,min] of [[390,720,1],[1366,768,2],[1920,1080,4],[2560,1440,6],[3840,2160,10]]){
+   await page.setViewportSize({width,height})
+   const layout=await checkWorld()
+   console.log('world',width,layout)
+   assert.ok(layout.columns>=min&&layout.width<400)
+   if(width===1920){
+     await page.locator('.worldCard img').first().evaluate(img=>img.decode())
+     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.4.3.png'})
+     await page.locator('#worldSearch').fill('season_start')
+     await page.locator('#generation').click()
+     await page.locator('#worldSearch').fill('season_start')
+     assert.equal(await grid.locator('.worldCard').count(),1)
+     assert.equal((await checkWorld()).width,layout.width)
+     await page.locator('#worldSearch').fill('')
+     await page.locator('#tabC').click()
+     await page.locator('#generation').click()
+     assert.equal((await checkWorld()).columns,layout.columns)
+     await page.locator('#rules').click()
+     assert.equal((await checkWorld()).columns,layout.columns)
+     await page.locator('#tabM').click()
+     await page.locator('#rules').click()
+   }
+ }
+ await page.setViewportSize({width:1180,height:820})
  assert.ok(await grid.evaluate(el=>el.scrollHeight>el.clientHeight))
  await grid.hover()
  await page.mouse.wheel(0,300)
@@ -262,7 +301,7 @@ async function test(browser){
    await page.setViewportSize({width,height})
    const card=page.locator('#jitPanel')
    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
-   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.4.2-'+width+'.png'})
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.4.3-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)

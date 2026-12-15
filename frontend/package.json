@@ -1,7 +1,7 @@
 {
   "name": "dstpanel-ui",
   "private": true,
-  "version": "0.4.2",
+  "version": "0.4.3",
   "type": "module",
   "scripts": {
     "check:design": "node ../tests/design-tokens.mjs",
