@@ -47,9 +47,41 @@ async function test(browser){
    assert.ok(layout.every(Boolean),width+' '+layout)
    if(process.env.PREVIEW&&[1920,3840].includes(width))await page.screenshot({path:'dist/overview-'+width+'.png'})
  }
- await page.getByLabel('收起导航').click()
+ const toggle=page.locator('.nav-toggle')
+ const checkSlide=async(collapsed)=>{
+   const widths=await toggle.evaluate(async button=>{
+     const aside=document.querySelector('aside'),main=document.querySelector('main')
+     const sample=()=>[aside.getBoundingClientRect().width,main.getBoundingClientRect().left,document.documentElement.scrollWidth-innerWidth]
+     const samples=[sample()]
+     button.click()
+     await new Promise(requestAnimationFrame)
+     const slide=aside.getAnimations().find(a=>a.transitionProperty==='width')
+     if(slide){
+       slide.pause()
+       slide.currentTime=slide.effect.getTiming().duration/2
+       samples.push(sample())
+       slide.finish()
+     }
+     samples.push(sample())
+     return samples
+   })
+   assert.equal(widths.length,3)
+   assert.equal(widths[0][0],collapsed?224:80)
+   assert.ok(widths[1][0]>80&&widths[1][0]<224)
+   assert.equal(widths[2][0],collapsed?80:224)
+   assert.ok(widths.every(([w,left,overflow])=>w===left&&overflow===0))
+   assert.equal(await toggle.getAttribute('aria-expanded'),String(!collapsed))
+   await page.locator('aside').evaluate(el=>Promise.all(el.getAnimations({subtree:true}).map(a=>a.finished)))
+ }
+ await checkSlide(true)
  assert.ok(await project.isVisible())
+ await checkSlide(false)
+ await page.emulateMedia({reducedMotion:'reduce'})
+ await page.getByLabel('收起导航').click()
+ assert.equal((await page.locator('aside').boundingBox()).width,80)
+ assert.equal(await page.locator('aside').evaluate(el=>el.getAnimations({subtree:true}).length),0)
  await page.getByLabel('展开导航').click()
+ await page.emulateMedia({reducedMotion:'no-preference'})
  const playerCount=page.locator('.rooms .detail').filter({hasText:'在线玩家'}).locator('b').first()
  assert.equal(await playerCount.innerText(),'0 / 6')
  assert.equal(await page.locator('.direct code').innerText(),'192.0.2.10:10999')
@@ -150,7 +182,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.4.0.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.4.1.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()

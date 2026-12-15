@@ -20,7 +20,7 @@ const themeOverrides:GlobalThemeOverrides={
   Dialog:{borderRadius:'var(--dst-radius-surface)'},
   Card:{borderRadius:'var(--dst-radius-surface)'}
 }
-const credit='v0.4.0 · 关东'
+const credit='v0.4.1 · 关东'
 const repository='https://github.com/xbwsh/fnos-dst-panel'
 const panel=usePanel()
 const route=useRoute()
@@ -68,14 +68,14 @@ watch(visibility,v=>{if(v==='visible')reload()})
 <div class="shell" :class="{dark,collapsed,editing:editorVisible}">
   <aside>
     <div class="brand"><img :src="'/app/dstpanel/icon.png'"  alt=""><b>饥荒联机版<br>开服管理</b></div>
-    <nav>
+    <nav id="panel-nav" aria-label="主导航">
       <RouterLink to="/" title="运行概览"><LayoutDashboard/> <span>运行概览</span></RouterLink>
       <RouterLink to="/performance" title="性能中心"><Activity/> <span>性能中心</span></RouterLink>
       <RouterLink to="/tools" title="安装与更新"><Package/> <span>安装与更新</span></RouterLink>
     </nav>
-    <button class="nav-toggle" @click="collapsed=!collapsed" :aria-label="collapsed?'展开导航':'收起导航'"><PanelLeft/> <span>收起导航</span></button>
+    <button class="nav-toggle" aria-controls="panel-nav" :aria-expanded="!collapsed" :title="collapsed?'展开导航':'收起导航'" @click="collapsed=!collapsed" :aria-label="collapsed?'展开导航':'收起导航'"><PanelLeft/> <span>收起导航</span></button>
     <div class="sidebar-meta">
-      <a class="project-link" :href="repository" target="_blank" rel="noopener noreferrer" title="在 GitHub 查看项目" aria-label="在 GitHub 查看项目"><CodeXml :size="18"/><span>GitHub</span><ArrowUpRight class="out" :size="14"/></a>
+      <a class="project-link" :href="repository" target="_blank" rel="noopener noreferrer" title="在 GitHub 查看项目" aria-label="在 GitHub 查看项目"><CodeXml :size="18"/><span>GitHub<ArrowUpRight :size="14"/></span></a>
       <small class="app-credit">{{credit}}</small>
     </div>
   </aside>
