@@ -487,7 +487,8 @@ w="$2/steamapps/workshop"
 mkdir -p "$w/content/322330/$7"
 echo 'name = "Workshop Test"' > "$w/content/322330/$7/modinfo.lua"
 echo 'configuration_options={{name="toggle",default=false,options={{description="off",data=false},{description="on",data=true}}}}' >> "$w/content/322330/$7/modinfo.lua"
-echo '"AppWorkshop" { "appid" "322330" "WorkshopItemsInstalled" { "123" { "manifest" "123" "size" "321" } } }' > "$w/appworkshop_322330.acf"
+if test "$7" = 789; then echo 'client_only_mod = true; -- HUD' >> "$w/content/322330/$7/modinfo.lua"; fi
+echo '"AppWorkshop" { "appid" "322330" "WorkshopItemsInstalled" { "123" { "manifest" "123" "size" "321" } "789" { "manifest" "789" "size" "321" } } }' > "$w/appworkshop_322330.acf"
 echo "Success. Downloaded item $7 to mock"
 "#).unwrap();
         let wait_mod = |stage: &str| {
@@ -517,6 +518,9 @@ echo "Success. Downloaded item $7 to mock"
         );
         wait_mod("cancelled");
         assert!(!base.join("workshop/456").exists());
+        store("workshop\nadd\n789",200);
+        assert!(wait_mod("failed").contains("仅供客户端"));
+        assert!(!base.join("workshop/789").exists());
         store("workshop\nadd\n123", 200);
         assert!(wait_mod("done").contains("\"name\":\"Workshop Test\""));
         assert!(store("schema\n123", 200).contains("\"key\":\"toggle\""));

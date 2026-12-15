@@ -163,9 +163,7 @@ pub(super) fn save(
             None => old,
         };
         for id in &ids {
-            if !workshop::available(base, id) {
-                return Err("已选模组缺失或不完整，请重新下载或取消勾选");
-            }
+            workshop::ensure_server(base, id)?;
             if jit && id == "3014076942" && (name == "Master" || caves) {
                 return Err(CONFLICT);
             }
@@ -212,15 +210,33 @@ pub(super) fn action(root: &Path, op: &str) -> Result<()> {
 fn selections_survive_edits_and_are_private_to_each_room() {
     let base = std::env::temp_dir().join(generation().unwrap());
     let root = base.join("rooms");
-    for id in ["123", "3014076942"] {
+    for id in ["123", "3014076942", "789"] {
         let item = base.join("workshop").join(id).join("steamapps/workshop");
         let dir = item.join("content/322330").join(id);
         private_dir(&dir).unwrap();
-        write(dir.join("modinfo.lua"), "name='Test'").unwrap();
+        write(
+            dir.join("modinfo.lua"),
+            if id == "789" {
+                "client_only_mod=true;"
+            } else {
+                "name='Test'"
+            },
+        )
+        .unwrap();
         write(item.join("appworkshop_322330.acf"), "fixture").unwrap();
     }
     let new = "0\n\nRoom\n\nsurvival\n6\nfalse\ntrue\ntrue\nkeep\n\nkeep\n";
     let send = |body: &str| handle(&root, Some(body));
+    for mods in ["789\n", "\n789"] {
+        assert!(send(&format!("modset\n{mods}\n{new}"))
+            .unwrap_err()
+            .contains("仅供客户端"));
+    }
+    assert!(
+        workshop::stage(&base, &base.join("test-stage"), &["789".into()])
+            .unwrap_err()
+            .contains("仅供客户端")
+    );
     for bad in ["123,123", "../123", "999", "0", "123\""] {
         assert!(send(&format!("modset\n{bad}\n\n{new}")).is_err());
     }

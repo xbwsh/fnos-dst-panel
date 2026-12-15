@@ -28,12 +28,16 @@ const rows=computed(()=>library.value.items.filter(m=>
   [m.id,m.name,m.author].join(' ').toLowerCase().includes(search.value.trim().toLowerCase())
 ).map(m=>({...m,rooms:panel.rooms.filter(r=>r.modsM?.includes(m.id)||r.modsC?.includes(m.id)).map(r=>r.name)})))
 
-interface Remote {id:string,name:string,author:string,description:string,image:string,manifest:string,bytes:number,updated:number,client:boolean,legacy:boolean}
+interface Remote {id:string,name:string,author:string,description:string,image:string,manifest:string,bytes:number,updated:number,legacy:boolean}
 const sort=ref('trend'),term=ref(''),query=ref(''),results=ref<Remote[]>([]),page=ref(0),pages=ref(0)
 const checking=ref(false),loading=ref(false),updating=ref(false),stop=ref(false)
 const records=ref<Record<string,Remote>>({}),checked=ref(false)
+const clientIds=ref(new Set<string>())
+const clientNotice='该模组仅供客户端使用，请在游戏客户端订阅，专服无需安装。'
+const clientOnly=(id:string)=>clientIds.value.has(id)||library.value.items.some(m=>m.id===id&&m.client)
 const installed=(id:string)=>library.value.items.some(m=>m.id===id)
 const status=(m:Workshop['items'][number])=>{
+  if(clientOnly(m.id))return '仅客户端'
   const data=records.value[m.id]
   if(!data?.manifest||m.manifest==='0'||!m.manifest||data.manifest==='0')return checked.value?'无法确认':'待检查'
   return m.manifest===data.manifest?'已是最新':'可更新'
@@ -57,7 +61,11 @@ async function catalog(args:string[],remember=true){
     await delay(i<6?500:1200)
     const data=await postRoom('catalog\npoll\n'+ticket)
     if(data.pending)continue
-    if(remember&&data.cacheAge==null)for(const item of data.rows)records.value[item.id]=item
+    for(const id of data.clientIds??[])clientIds.value.add(id)
+    if(remember&&data.cacheAge==null)for(const item of data.rows){
+      clientIds.value.delete(item.id)
+      records.value[item.id]=item
+    }
     return data
   }
   throw Error('查询超时，请重试')
@@ -70,14 +78,15 @@ async function browse(n=1){
     const id=parseId(query.value)
     if(!id&&hasKey.value===false)return
     const data=await catalog(id?['check',id]:[sort.value,String(n),query.value])
+    if(id&&clientOnly(id))throw Error(clientNotice)
     summary.value=routeInfo(data)
-    results.value=data.rows;page.value=n;pages.value=data.pages
+    results.value=data.rows.filter((m:Remote)=>!clientOnly(m.id));page.value=n;pages.value=data.pages
   }catch(e){error.value=(e as Error).message;page.value=0;results.value=[]}
   finally{loading.value=false}
 }
 async function scan(){
   checking.value=true;error.value='';checked.value=false
-  const ids=library.value.items.map(m=>m.id)
+  const ids=library.value.items.filter(m=>!m.client).map(m=>m.id)
   for(const id of ids)delete records.value[id]
   try{
     for(let i=0;i<ids.length;i+=40)await catalog(['check',ids.slice(i,i+40).join(',')])
@@ -91,6 +100,7 @@ async function update(ids:string[]){
   try{
     for(const id of ids){
       if(stop.value)break
+      if(clientOnly(id))throw Error(clientNotice)
       await postRoom('workshop\nupdate\n'+id)
       while(!gone){
         await delay(1000)
@@ -130,6 +140,7 @@ async function run(action:'add'|'remove'|'cancel',value:string){
       const id=parseId(value)
       if(!id)throw Error('请输入数字 ID 或 Steam 创意工坊物品链接')
       if(action==='add'){
+        if(clientOnly(id))throw Error(clientNotice)
         if(library.value.items.some(m=>m.id===id))throw Error('模组已在库中，请到房间配置中启用')
         if(!await controls.requestConfirm('下载模组 '+id,'启用后，专服会执行模组作者提供的代码。请确认你信任该来源。','开始下载'))return
       }else if(!await controls.requestConfirm('移除模组 '+id,'将删除此模组的本地文件。下次使用需要重新下载。','移除','error'))return
@@ -155,17 +166,17 @@ async function run(action:'add'|'remove'|'cancel',value:string){
         <option value="trend">热门排行</option><option value="mostrecent">最新发布</option><option value="lastupdated">最近更新</option>
       </select>
       <NButton attr-type="submit" type="primary" :disabled="hasKey===false&&!parseId(term)" :loading="loading">{{hasKey===false?'查询详情':term.trim()?'搜索':'浏览热门'}}</NButton>
-      <NButton v-if="parseId(term)" :disabled="locked||updating||!library.steam" @click="run('add',term)"><Download :size="16"/> 下载模组</NButton>
+      <NButton v-if="parseId(term)&&!clientOnly(parseId(term))" :disabled="loading||locked||updating||!library.steam" @click="run('add',term)"><Download :size="16"/> 下载模组</NButton>
     </form>
     <small v-if="loading" role="status">正在连接 Steam，遇到网络故障会自动重试…</small>
     <small v-else-if="summary">{{summary}}</small>
     <p v-if="panel.management&&!library.steam">需要先到 <RouterLink to="/tools">安装与更新</RouterLink> 安装 SteamCMD。</p>
-    <p v-else>支持可匿名下载的公开 UGC 模组。下载后在模组库选择房间，勾选并保存，下次开服生效。</p>
+    <p v-else>已过滤标记为仅客户端的模组。下载后在模组库选择房间，勾选并保存，下次开服生效。</p>
     <div v-if="job" class="task" role="status" :class="{warn:job.stage==='failed'}">
       <div class="flex flex-wrap justify-between items-center gap-2">
         <span>{{job.id}} · {{job.message}} <template v-if="job.stage==='running'"> · {{job.elapsed}} 秒</template></span>
         <NButton v-if="job.control" size="small" :disabled="busy||!job.control.canCancel" @click="run('cancel',job.control.id)">{{job.control.cancelling?'正在取消':'取消下载'}}</NButton>
-        <NButton v-else-if="job.stage==='failed'||job.stage==='cancelled'" size="small" :disabled="locked" @click="job.update?update([job.id]):run('add',job.id)">重新下载</NButton>
+        <NButton v-else-if="(job.stage==='failed'||job.stage==='cancelled')&&!clientOnly(job.id)&&!job.message.includes('仅供客户端')" size="small" :disabled="locked" @click="job.update?update([job.id]):run('add',job.id)">重新下载</NButton>
       </div>
       <template v-if="job.stage==='running'">
         <small v-if="job.bytes">已写入 {{size(job.bytes)}} <template v-if="total"> / {{size(total)}} · 约 {{Math.min(99,Math.floor(job.bytes*100/total))}}%</template></small>
@@ -188,7 +199,7 @@ async function run(action:'add'|'remove'|'cancel',value:string){
           <p :title="m.description">{{m.description}}</p>
           <div class="flex items-center justify-between gap-2">
             <small>{{size(m.bytes)}} · {{new Date(m.updated*1000).toLocaleDateString()}}</small>
-            <NButton size="small" :disabled="locked||updating||installed(m.id)||m.client||m.legacy||!library.steam" @click="run('add',m.id)">{{installed(m.id)?'已下载':m.client?'仅客户端':m.legacy?'旧版暂不支持':'下载'}}</NButton>
+            <NButton size="small" :disabled="locked||updating||installed(m.id)||m.legacy||!library.steam" @click="run('add',m.id)">{{installed(m.id)?'已下载':m.legacy?'旧版暂不支持':'下载'}}</NButton>
           </div>
         </section>
       </div>
@@ -212,11 +223,12 @@ async function run(action:'add'|'remove'|'cancel',value:string){
       <div>
         <strong>{{item.name||records[item.id]?.name||'工坊模组 '+item.id}}</strong>
         <p>{{[item.id,item.author,item.version,item.bytes!=null?(item.bytes/1048576).toFixed(2)+' MiB':''].filter(Boolean).join(' · ')}}</p>
-        <span v-if="!item.ready" class="warn">文件不完整，请停用后移除并重新下载</span>
+        <span v-if="clientOnly(item.id)" class="warn">仅客户端模组，请取消房间引用后移除。</span>
+        <span v-else-if="!item.ready" class="warn">文件不完整，请停用后移除并重新下载</span>
       </div>
       <p>{{item.rooms.length?'已引用 · '+item.rooms.join('、'):'未被房间引用'}}</p>
       <small>{{status(item)}}</small>
-      <NButton size="small" :disabled="locked||checking||updating" @click="update([item.id])">{{status(item)==='可更新'?'更新':'重新下载'}}</NButton>
+      <NButton v-if="!clientOnly(item.id)" size="small" :disabled="locked||checking||updating" @click="update([item.id])">{{status(item)==='可更新'?'更新':'重新下载'}}</NButton>
       <NButton size="small" :disabled="locked||updating||!!item.rooms.length" @click="run('remove',item.id)">移除</NButton>
     </div>
   </article>

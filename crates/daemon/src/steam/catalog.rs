@@ -325,6 +325,7 @@ fn build_request(
             ("numperpage", "30"),
             ("language", "6"),
             ("return_tags", "true"),
+            ("excludedtags[0]", "client_only_mod"),
             ("return_short_description", "true"),
             ("key", cfg.key.as_str()),
             ("search_text", term),
@@ -633,6 +634,10 @@ fn network_requests() {
         .url()
         .query_pairs()
         .any(|(k, v)| k == "key" && v == cfg.key));
+    assert!(req
+        .url()
+        .query_pairs()
+        .any(|(k, v)| k == "excludedtags[0]" && v == "client_only_mod"));
     assert_eq!(services(&cfg).len(), 2);
     let req = build_request(&client, Kind::Details, "check\n123,456", &cfg)
         .build()
@@ -666,6 +671,7 @@ fn parse(text: &str, kind: Kind) -> R<J> {
         return Err(INVALID);
     }
     let mut rows = J::new_array();
+    let mut client_ids = J::new_array();
     for item in files.members().take(40) {
         let id = item["publishedfileid"].as_str().unwrap_or_default();
         if !workshop::valid(id)
@@ -677,6 +683,16 @@ fn parse(text: &str, kind: Kind) -> R<J> {
             .as_u32()
                 != Some(322330)
         {
+            continue;
+        }
+        // Keep an explanation for ID lookups even if Steam ignores the exclusion filter.
+        if item["tags"].members().any(|v| {
+            v["tag"]
+                .as_str()
+                .or_else(|| v.as_str())
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("client_only_mod"))
+        }) {
+            let _ = client_ids.push(id);
             continue;
         }
         let author = data["creator_player_link_details"]
@@ -705,11 +721,25 @@ fn parse(text: &str, kind: Kind) -> R<J> {
             bytes: item["file_size"].as_str().and_then(|s|s.parse::<u64>().ok()).unwrap_or(0),
             updated: item["time_updated"].as_u64().unwrap_or(0),
             manifest: field("hcontent_file",22),
-            legacy: !field("file_url",1).is_empty(),
-            client: item["tags"].members().any(|v|v["tag"]=="client_only_mod")
+            legacy: !field("file_url",1).is_empty()
         });
     }
-    Ok(object! {protocol:1,rows:rows,pages:pages})
+    Ok(object! {protocol:1,rows:rows,pages:pages,clientIds:client_ids})
+}
+#[test]
+fn filter_client_mods() {
+    for kind in [Kind::Search, Kind::Details] {
+        let input = object! {response:{total:32,publishedfiledetails:[
+            {publishedfileid:"123",consumer_appid:322330,consumer_app_id:322330,tags:[{tag:"client_only_mod"}]},
+            {publishedfileid:"456",consumer_appid:322330,consumer_app_id:322330,tags:[{tag:"all_clients_require_mod"}]},
+            {publishedfileid:"789",consumer_appid:322330,consumer_app_id:322330,title:"client_only_mod"}
+        ]}};
+        let reply = parse(&input.dump(), kind).unwrap();
+        assert_eq!(reply["clientIds"][0], "123");
+        assert_eq!(reply["rows"].len(), 2);
+        assert_eq!(reply["rows"][0]["id"], "456");
+        assert_eq!(reply["pages"], if kind == Kind::Search { 2 } else { 1 });
+    }
 }
 #[test]
 fn requires_key_for_search_only() {

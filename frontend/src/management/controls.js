@@ -404,13 +404,13 @@ el('modSync').onchange=()=>{
 }
 function drawMods(){
  const rows=el('modRows'),sync=el('modSync').checked
- const items=new Map(modLibrary.map(m=>[m.id,m]))
+ const items=new Map(modLibrary.filter(m=>!m.client||modSelection.M.has(m.id)||modSelection.C.has(m.id)).map(m=>[m.id,m]))
  for(const id of [...modSelection.M,...modSelection.C])if(!items.has(id))items.set(id,{id,ready:false})
  rows.replaceChildren()
  if(!items.size)rows.textContent='还没有模组。请先前往模组库添加，返回运行概览后可继续编辑。'
- for(const {id,name,ready} of items.values()){
+ for(const {id,name,ready,client} of items.values()){
    const row=document.createElement('div'),title=document.createElement('span')
-   title.textContent=(name?name+' · ':'')+id+(ready?'':' · 文件缺失，请取消勾选')+(id==='3014076942'?' · 不能与 LuaJIT 同时启用':'')
+   title.textContent=(name?name+' · ':'')+id+(client?' · 仅客户端，请取消勾选':ready?'':' · 文件缺失，请取消勾选')+(id==='3014076942'?' · 不能与 LuaJIT 同时启用':'')
    row.append(title)
    const boxes={},settings=document.createElement('div'),button=document.createElement('button')
    settings.className='modFields';settings.hidden=true

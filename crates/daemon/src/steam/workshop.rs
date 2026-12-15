@@ -41,10 +41,127 @@ pub(super) fn checked_content(item: &Path, id: &str) -> R<PathBuf> {
     {
         return Err(INVALID);
     }
+    if is_client(&path.join("modinfo.lua"))? {
+        return Err(CLIENT_ONLY);
+    }
     Ok(path)
 }
-pub fn available(root: &Path, id: &str) -> bool {
-    valid(id) && checked_content(&library(root).join(id), id).is_ok()
+pub fn ensure_server(root: &Path, id: &str) -> R<()> {
+    checked_content(&library(root).join(id), id).map(|_| ())
+}
+const CLIENT_ONLY: &str = "该模组仅供客户端使用，请在游戏客户端订阅，专服无需安装";
+const MODINFO_LIMIT: u64 = 1024 * 1024;
+
+// Recognize ordinary literal declarations without executing untrusted mod code.
+// Skip Lua comments, quoted strings and long brackets, including translated descriptions.
+fn client_only(text: &str) -> bool {
+    let mut long: Option<String> = None;
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let mut rest = line;
+        while !rest.is_empty() {
+            if let Some(ref end) = long {
+                let Some((_, tail)) = rest.split_once(end.as_str()) else {
+                    break;
+                };
+                long = None;
+                rest = tail;
+                continue;
+            }
+            rest = rest.trim_start();
+            let comment = rest.starts_with("--");
+            let token = rest.strip_prefix("--").unwrap_or(rest);
+            if let Some(after) = token.strip_prefix('[') {
+                let eq = after.len() - after.trim_start_matches('=').len();
+                if let Some(after) = after[eq..].strip_prefix('[') {
+                    long = Some(format!("]{}]", "=".repeat(eq)));
+                    rest = after;
+                    continue;
+                }
+            }
+            if comment || rest.is_empty() {
+                break;
+            }
+            if let Some(after) = rest
+                .strip_prefix("client_only_mod")
+                .and_then(|r| r.trim_start().strip_prefix('='))
+            {
+                if let Some(tail) = after.trim_start().strip_prefix("true") {
+                    let tail = tail.trim_start();
+                    if tail.is_empty() || tail.starts_with("--") || tail.starts_with(';') {
+                        return true;
+                    }
+                }
+            }
+            let Some(pos) = rest.find([';', '\'', '"', '[', '-']) else {
+                break;
+            };
+            let delimiter = rest.as_bytes()[pos];
+            if pos > 0 && matches!(delimiter, b'[' | b'-') {
+                rest = &rest[pos..];
+                continue;
+            }
+            rest = &rest[pos + 1..];
+            if matches!(delimiter, b'\'' | b'"') {
+                let mut chars = rest.chars();
+                while let Some(c) = chars.next() {
+                    if c == '\\' {
+                        chars.next();
+                    } else if c == delimiter as char {
+                        break;
+                    }
+                }
+                rest = chars.as_str();
+            }
+        }
+    }
+    false
+}
+
+// Room snapshots are polled frequently. Recheck only when a file changes.
+fn is_client(path: &Path) -> R<bool> {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::MetadataExt;
+    type Stamp = (u64, u64, i64, i64);
+    static CACHE: Mutex<BTreeMap<PathBuf, (Stamp, bool)>> = Mutex::new(BTreeMap::new());
+    let meta = fs::metadata(path).map_err(|_| IO)?;
+    let stamp = (meta.ino(), meta.len(), meta.ctime(), meta.ctime_nsec());
+    if let Some((old, client)) = CACHE.lock().unwrap().get(path) {
+        if *old == stamp {
+            return Ok(*client);
+        }
+    }
+    let mut buf = Vec::new();
+    File::open(path)
+        .and_then(|f| f.take(MODINFO_LIMIT).read_to_end(&mut buf))
+        .map_err(|_| IO)?;
+    let client = client_only(&String::from_utf8_lossy(&buf));
+    let mut cache = CACHE.lock().unwrap();
+    if cache.len() >= 512 {
+        cache.clear()
+    }
+    cache.insert(path.to_owned(), (stamp, client));
+    Ok(client)
+}
+#[test]
+fn client_declarations() {
+    for text in [
+        "client_only_mod=true",
+        "\u{feff}client_only_mod = true; -- yes",
+        "name='hello'; client_only_mod = true -- comment",
+    ] {
+        assert!(client_only(text))
+    }
+    for text in [
+        "-- client_only_mod=true",
+        "--[[\nclient_only_mod=true\n]]",
+        "description=[=[\nclient_only_mod = true\n]=]",
+        "client_only_mod=false",
+        "all_clients_require_mod = false",
+        "client_only_mod=true and false",
+        "name='a; client_only_mod=true;'",
+    ] {
+        assert!(!client_only(text))
+    }
 }
 fn items(root: &Path) -> Vec<String> {
     let mut ids = Vec::new();
@@ -85,6 +202,7 @@ pub fn info(root: &Path) -> String {
         .map(|id| {
             let item = library(root).join(&id);
             let m = meta(&item);
+            let result = ensure_server(root, &id);
             let acf = manifest(&item)
                 .ok()
                 .and_then(|t| section(&t, "WorkshopItemsInstalled", &id))
@@ -97,8 +215,9 @@ pub fn info(root: &Path) -> String {
                 .filter(|v| digits_only(v))
                 .unwrap_or("");
             format!(
-                r#"{{"id":"{id}","manifest":"{version}","ready":{}{m}}}"#,
-                available(root, &id) && !m.is_empty()
+                r#"{{"id":"{id}","manifest":"{version}","client":{},"ready":{}{m}}}"#,
+                result == Err(CLIENT_ONLY),
+                result.is_ok() && !m.is_empty()
             )
         })
         .collect::<Vec<_>>()
@@ -183,6 +302,9 @@ fn publish(stage: &Path, target: &Path, update: bool) -> io::Result<()> {
 pub fn start(root: &Path, id: &str, update: bool) -> R<()> {
     if !valid(id) {
         return Err("请输入正确的创意工坊模组 ID");
+    }
+    if update && ensure_server(root, id) == Err(CLIENT_ONLY) {
+        return Err(CLIENT_ONLY);
     }
     let guard = File::options()
         .create(true)
@@ -359,14 +481,6 @@ fn download(client: &Path, dir: &Path, stage: &Path, id: &str) -> R<()> {
             })
             .unwrap_or("")
     };
-    let client_only = text.lines().any(|line| {
-        line.split_once('=').is_some_and(|(k, v)| {
-            k.trim() == "client_only_mod" && v.split("--").next().unwrap_or("").trim() == "true"
-        })
-    });
-    if client_only {
-        return Err("该模组声明仅供客户端使用，无需安装在专服");
-    }
     let field = |key| {
         prop(key)
             .chars()
