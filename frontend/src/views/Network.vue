@@ -110,13 +110,13 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(timer)})
         <label>代理地址
           <NInput v-model:value="cfg.proxy" placeholder="http://主机:端口 或 socks5h://主机:端口" :disabled="busy"/>
         </label>
-        <label>Steam Web API Key · {{saved.hasKey?'已配置':'可选'}}
-          <NInput type="password" autocomplete="off" :disabled="busy||clearKey" v-model:value="key" :placeholder="saved.hasKey?'留空保留原密钥':'留空使用公开工坊搜索'"/>
+        <label>Steam Web API Key · {{saved.hasKey?'已配置':'名称搜索和排行必填'}}
+          <NInput type="password" autocomplete="off" :disabled="busy||clearKey" v-model:value="key" :placeholder="saved.hasKey?'留空保留原密钥':'输入 32 位密钥'"/>
         </label>
         <label v-if="saved.hasKey"><input type="checkbox" v-model="clearKey" :disabled="busy"/> 移除已保存的密钥</label>
       </div>
       <p>智能多源会向系统、阿里、腾讯和 Cloudflare 查询 Steam 域名。配置代理后只走代理。密钥保存在应用私有目录，请通过 HTTPS 填写。</p>
-      <p>仅优化工坊查询，不改变 SteamCMD 下载、浏览器图片或系统网络。定期检测会访问公开服务，已配置密钥时也会检测关键词 API。</p>
+      <p>仅优化工坊查询，不改变 SteamCMD 下载、浏览器图片或系统网络。默认检测物品详情 API，保存密钥后也会检测关键词 API。</p>
       <div class="line foot"><RouterLink to="/mods">返回模组管理 <ArrowRight :size="16"/></RouterLink><NButton type="primary" :disabled="busy||!dirty||running" @click="run(true)">保存网络设置</NButton></div>
     </article>
   </div>

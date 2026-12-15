@@ -6,7 +6,6 @@ use reqwest::blocking::Client;
 use std::{io::Write, net::IpAddr, os::unix::fs::OpenOptionsExt, sync::Mutex};
 type R<T> = Result<T, &'static str>;
 const INVALID: &str = "Steam 暂未返回可识别的工坊数据，请稍后重试";
-const COMMUNITY: &str = "steamcommunity.com";
 const API: &str = "api.steampowered.com";
 const LIMIT: usize = 4194304;
 #[derive(Default, Clone)]
@@ -144,7 +143,6 @@ pub fn request(root: &Path, input: &str) -> R<String> {
         cfg.save(root).map_err(|_| "无法保存网络配置")?;
         let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         CACHE.lock().unwrap().clear();
-        WEB_POOL.reset(generation);
         API_POOL.reset(generation);
         SEARCH_POOL.reset(generation);
         *HEALTH.lock().unwrap() = Health {
@@ -189,29 +187,19 @@ pub fn request(root: &Path, input: &str) -> R<String> {
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
-    Browse,
     Details,
     Search,
 }
 impl Kind {
     fn label(self) -> &'static str {
         match self {
-            Self::Browse => "工坊网页",
             Self::Details => "物品详情 API",
             Self::Search => "关键词 API",
-        }
-    }
-    fn host(self) -> &'static str {
-        if self == Self::Browse {
-            COMMUNITY
-        } else {
-            API
         }
     }
 }
 fn lookup(input: &str, cfg: &Settings, generation: u64) -> Result<String, String> {
     let probe = match input {
-        "test-web" => Some(Kind::Browse),
         "test-details" => Some(Kind::Details),
         "test-search" => Some(Kind::Search),
         _ => None,
@@ -237,14 +225,10 @@ fn lookup(input: &str, cfg: &Settings, generation: u64) -> Result<String, String
         {
             return Err("搜索条件无效".into());
         }
-        probe.unwrap_or(if cfg.key.is_empty() {
-            Kind::Browse
-        } else {
-            Kind::Search
-        })
+        Kind::Search
     };
     if kind == Kind::Search && cfg.key.is_empty() {
-        return Err("未配置 Steam Web API Key".into());
+        return Err("请先在「网络设置与诊断」配置 Steam Web API Key，再搜索名称或查看排行".into());
     }
     let cacheable = probe.is_none() && kind != Kind::Details;
     let cached = if cacheable {
@@ -262,17 +246,7 @@ fn lookup(input: &str, cfg: &Settings, generation: u64) -> Result<String, String
             return Ok(mark_cache(data, *age, ""));
         }
     }
-    let mut data = fetch(kind, query, cfg, probe.is_some(), generation);
-    if kind == Kind::Search && probe.is_none() {
-        if let Err(first) = data {
-            data = fetch(Kind::Browse, query, cfg, false, generation)
-                .map(|mut v| {
-                    v["notice"] = format!("{first}，已切换至公开工坊").into();
-                    v
-                })
-                .map_err(|e| format!("{first}；{e}"));
-        }
-    }
+    let data = fetch(kind, query, cfg, probe.is_some(), generation);
     match data {
         Ok(v) => {
             let result = v.dump();
@@ -306,13 +280,11 @@ fn mark_cache(text: &str, age: u64, reason: &str) -> String {
     }
     data.dump()
 }
-static WEB_POOL: Pool = Pool::new(COMMUNITY);
 static API_POOL: Pool = Pool::new(API);
 static SEARCH_POOL: Pool = Pool::new(API);
 impl Kind {
     fn pool(self) -> &'static Pool {
         match self {
-            Self::Browse => &WEB_POOL,
             Self::Details => &API_POOL,
             Self::Search => &SEARCH_POOL,
         }
@@ -338,37 +310,25 @@ fn build_request(
     let sort = fields.next().unwrap_or("trend");
     let page = fields.next().unwrap_or("1");
     let term = fields.next().unwrap_or("");
-    if kind == Kind::Search {
-        let rank = match sort {
-            "mostrecent" => "1",
-            "lastupdated" => "21",
-            _ => "3",
-        };
-        client
-            .get("https://api.steampowered.com/IPublishedFileService/QueryFiles/v1/")
-            .query(&[
-                ("appid", "322330"),
-                ("query_type", rank),
-                ("days", "7"),
-                ("page", page),
-                ("numperpage", "30"),
-                ("language", "6"),
-                ("return_tags", "true"),
-                ("return_short_description", "true"),
-                ("key", cfg.key.as_str()),
-                ("search_text", term),
-            ])
-    } else {
-        client
-            .get("https://steamcommunity.com/workshop/browse/")
-            .query(&[
-                ("appid", "322330"),
-                ("l", "schinese"),
-                ("browsesort", sort),
-                ("p", page),
-                ("searchtext", term),
-            ])
-    }
+    let rank = match sort {
+        "mostrecent" => "1",
+        "lastupdated" => "21",
+        _ => "3",
+    };
+    client
+        .get("https://api.steampowered.com/IPublishedFileService/QueryFiles/v1/")
+        .query(&[
+            ("appid", "322330"),
+            ("query_type", rank),
+            ("days", "7"),
+            ("page", page),
+            ("numperpage", "30"),
+            ("language", "6"),
+            ("return_tags", "true"),
+            ("return_short_description", "true"),
+            ("key", cfg.key.as_str()),
+            ("search_text", term),
+        ])
 }
 struct Failure {
     message: String,
@@ -396,7 +356,7 @@ fn status_error(http: u16) -> Failure {
     }
 }
 fn execute(kind: Kind, query: &str, cfg: &Settings, node: Option<IpAddr>) -> Result<J, Failure> {
-    let client = network::client(kind.host(), node, &cfg.proxy, 14).map_err(fail)?;
+    let client = network::client(API, node, &cfg.proxy, 14).map_err(fail)?;
     let response = build_request(&client, kind, query, cfg)
         .send()
         .map_err(|e| fail(network::classify(e)))?;
@@ -527,7 +487,7 @@ static HEALTH: Mutex<Health> = Mutex::new(Health {
     results: Vec::new(),
 });
 fn services(cfg: &Settings) -> Vec<Kind> {
-    let mut kinds = vec![Kind::Browse, Kind::Details];
+    let mut kinds = vec![Kind::Details];
     if !cfg.key.is_empty() {
         kinds.push(Kind::Search)
     }
@@ -543,7 +503,7 @@ fn snapshot(cfg: &Settings) -> String {
             .find(|(k, _)| *k == kind)
             .map(|(_, v)| v.clone())
             .unwrap_or_else(|| object! {at:0});
-        row["host"] = kind.host().into();
+        row["host"] = API.into();
         row["label"] = kind.label().into();
         row["nodes"] = kind.pool().status();
         let _ = rows.push(row);
@@ -664,20 +624,21 @@ fn network_requests() {
     assert!(status_error(503).retry);
     assert!(!status_error(429).retry);
     let client = network::client(API, None, "", 3).unwrap();
-    for kind in [Kind::Search, Kind::Browse] {
-        let req = build_request(&client, kind, "trend\n1\n中文 & #", &cfg)
-            .build()
-            .unwrap();
-        assert_eq!(req.url().host_str(), Some(kind.host()));
-        assert!(req.url().query_pairs().any(|(_, v)| v == "中文 & #"));
-        assert_eq!(
-            req.url().query_pairs().any(|(k, _)| k == "key"),
-            kind == Kind::Search
-        );
-    }
+    let req = build_request(&client, Kind::Search, "trend\n1\n中文 & #", &cfg)
+        .build()
+        .unwrap();
+    assert_eq!(req.url().host_str(), Some(API));
+    assert!(req.url().query_pairs().any(|(_, v)| v == "中文 & #"));
+    assert!(req
+        .url()
+        .query_pairs()
+        .any(|(k, v)| k == "key" && v == cfg.key));
+    assert_eq!(services(&cfg).len(), 2);
     let req = build_request(&client, Kind::Details, "check\n123,456", &cfg)
         .build()
         .unwrap();
+    assert_eq!(req.url().host_str(), Some(API));
+    assert!(req.url().query().is_none());
     assert_eq!(
         req.body().unwrap().as_bytes().unwrap(),
         b"itemcount=2&publishedfileids%5B0%5D=123&publishedfileids%5B1%5D=456"
@@ -687,25 +648,7 @@ fn network_requests() {
     assert_eq!(data["rows"][0]["name"], "Test");
 }
 fn parse(text: &str, kind: Kind) -> R<J> {
-    let check = kind != Kind::Browse;
-    let mut data = if check {
-        json::parse(text).map_err(|_| INVALID)?["response"].take()
-    } else {
-        let raw = text
-            .split_once("id=\"valve-ssr-data\"")
-            .and_then(|(_, s)| s.split_once('>'))
-            .and_then(|(_, s)| s.split_once("</script>"))
-            .ok_or(INVALID)?
-            .0;
-        let page = json::parse(raw).map_err(|_| INVALID)?;
-        let mut cache = json::parse(page["renderContext"]["queryData"].as_str().ok_or(INVALID)?)
-            .map_err(|_| INVALID)?;
-        cache["queries"]
-            .members_mut()
-            .find(|q| q["queryKey"][0] == "workshop_browse")
-            .ok_or(INVALID)?["state"]["data"]
-            .take()
-    };
+    let mut data = json::parse(text).map_err(|_| INVALID)?["response"].take();
     let pages = if kind == Kind::Search {
         data["total"]
             .as_u32()
@@ -713,17 +656,12 @@ fn parse(text: &str, kind: Kind) -> R<J> {
             .div_ceil(30)
             .clamp(1, 1000)
     } else {
-        data["total_pages"].as_u32().unwrap_or(1).clamp(1, 1000)
+        1
     };
     if kind == Kind::Search && data["total"].as_u32() == Some(0) {
         return Ok(object! {protocol:1,rows:[],pages:1});
     }
-    let files = data[if check {
-        "publishedfiledetails"
-    } else {
-        "results"
-    }]
-    .take();
+    let files = data["publishedfiledetails"].take();
     if !files.is_array() {
         return Err(INVALID);
     }
@@ -774,22 +712,31 @@ fn parse(text: &str, kind: Kind) -> R<J> {
     Ok(object! {protocol:1,rows:rows,pages:pages})
 }
 #[test]
-fn read_public_catalog() {
-    for (name, check) in [("/browse-fixture", false), ("/details-fixture", true)] {
-        if let Ok(text) = fs::read_to_string(name) {
-            let data = parse(&text, if check { Kind::Details } else { Kind::Browse }).unwrap();
-            assert!(data["rows"].len() > 0);
-            assert!(!data["rows"][0]["manifest"].is_empty());
-        }
+fn requires_key_for_search_only() {
+    let cfg = Settings::default();
+    assert!(matches!(services(&cfg).as_slice(), [Kind::Details]));
+    for query in [
+        "trend\n1\n",
+        "mostrecent\n1\n中文",
+        "lastupdated\n1\n",
+        "test-search",
+    ] {
+        assert!(lookup(query, &cfg, 0)
+            .unwrap_err()
+            .contains("Steam Web API Key"));
     }
-    let data = object! {total_pages:2,results:[{publishedfileid:"123",consumer_appid:322330,title:"测试",preview_url:"https://invalid.example/"}]};
-    let cache = object! {queries:[{queryKey:["workshop_browse"],state:{data:data.clone()}}]};
-    let html = format!(
-        "<script id=\"valve-ssr-data\">{}</script>",
-        object! {renderContext:{queryData:cache.dump()}}.dump()
-    );
-    let reply = parse(&html, Kind::Browse).unwrap();
+    assert!(lookup("test-web", &cfg, 0).is_err());
+}
+
+#[test]
+fn read_api_catalog() {
+    if let Ok(text) = fs::read_to_string("/details-fixture") {
+        let data = parse(&text, Kind::Details).unwrap();
+        assert!(!data["rows"][0]["manifest"].is_empty());
+    }
+    let data = object! {response:{total:1,publishedfiledetails:[{publishedfileid:"123",consumer_appid:322330,title:"测试",preview_url:"https://invalid.example/"}]}};
+    let reply = parse(&data.dump(), Kind::Search).unwrap();
     assert_eq!(reply["rows"][0]["name"], "测试");
     assert_eq!(reply["rows"][0]["image"], "");
-    assert!(parse("blocked", Kind::Browse).is_err());
+    assert!(parse("<html></html>", Kind::Search).is_err());
 }

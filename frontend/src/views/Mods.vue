@@ -2,7 +2,7 @@
 import {computed,inject,ref,onBeforeUnmount} from 'vue'
 import {useRouter} from 'vue-router'
 import {NButton,NInput} from 'naive-ui'
-import {ArrowUpRight,Download} from '@lucide/vue'
+import {Download} from '@lucide/vue'
 import {controlsKey} from '../management/context'
 import {usePanel} from '../stores/panel'
 import {postRoom,type Workshop} from '../api'
@@ -11,6 +11,8 @@ const controls=inject(controlsKey)!
 const panel=usePanel()
 const router=useRouter()
 const draft=controls.hasDraft()
+const hasKey=ref<boolean>()
+void postRoom('catalog\nsettings').then(data=>{hasKey.value=data.hasKey}).catch(()=>{hasKey.value=undefined})
 const roomId=ref(panel.rooms.find(r=>!r.phase||r.phase==='failed')?.id??panel.rooms[0]?.id)
 const target=computed(()=>panel.rooms.find(r=>r.id===roomId.value&&(!r.phase||r.phase==='failed')))
 function configure(){
@@ -66,6 +68,7 @@ async function browse(n=1){
   if(n===1)query.value=term.value.trim()
   try{
     const id=parseId(query.value)
+    if(!id&&hasKey.value===false)return
     const data=await catalog(id?['check',id]:[sort.value,String(n),query.value])
     summary.value=routeInfo(data)
     results.value=data.rows;page.value=n;pages.value=data.pages
@@ -143,16 +146,15 @@ async function run(action:'add'|'remove'|'cancel',value:string){
   <article class="workshop">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2>创意工坊</h2>
-      <div class="flex flex-wrap items-center gap-3">
       <RouterLink to="/network">网络设置与诊断</RouterLink>
-      <a href="https://steamcommunity.com/app/322330/workshop/" target="_blank" rel="noopener noreferrer">Steam 原站 <ArrowUpRight :size="16"/></a></div>
     </div>
+    <p v-if="hasKey===false">按名称搜索或查看排行，请先<RouterLink to="/network">配置 Steam Web API Key</RouterLink>。也可以直接输入工坊 ID 或物品链接。</p>
     <form @submit.prevent="browse()">
-      <NInput v-model:value="term" placeholder="输入模组名称、工坊 ID 或链接" clearable/>
-      <select v-model="sort" :disabled="loading" aria-label="工坊排序" @change="browse()">
+      <NInput v-model:value="term" :placeholder="hasKey===false?'输入工坊 ID 或物品链接':'输入模组名称、工坊 ID 或链接'" clearable/>
+      <select v-if="hasKey!==false" v-model="sort" :disabled="loading" aria-label="工坊排序" @change="browse()">
         <option value="trend">热门排行</option><option value="mostrecent">最新发布</option><option value="lastupdated">最近更新</option>
       </select>
-      <NButton attr-type="submit" type="primary" :loading="loading">{{term.trim()?'搜索':'浏览热门'}}</NButton>
+      <NButton attr-type="submit" type="primary" :disabled="hasKey===false&&!parseId(term)" :loading="loading">{{hasKey===false?'查询详情':term.trim()?'搜索':'浏览热门'}}</NButton>
       <NButton v-if="parseId(term)" :disabled="locked||updating||!library.steam" @click="run('add',term)"><Download :size="16"/> 下载模组</NButton>
     </form>
     <small v-if="loading" role="status">正在连接 Steam，遇到网络故障会自动重试…</small>
@@ -208,7 +210,7 @@ async function run(action:'add'|'remove'|'cancel',value:string){
     <p v-if="!rows.length">{{library.items.length?'没有匹配的模组':'模组库为空，添加后可在多个房间共用。'}}</p>
     <div v-for="item in rows" :key="item.id" class="mod-row">
       <div>
-        <a :href="'https://steamcommunity.com/sharedfiles/filedetails/?id='+item.id" target="_blank" rel="noopener noreferrer">{{item.name||records[item.id]?.name||'工坊模组 '+item.id}} <ArrowUpRight :size="15"/></a>
+        <strong>{{item.name||records[item.id]?.name||'工坊模组 '+item.id}}</strong>
         <p>{{[item.id,item.author,item.version,item.bytes!=null?(item.bytes/1048576).toFixed(2)+' MiB':''].filter(Boolean).join(' · ')}}</p>
         <span v-if="!item.ready" class="warn">文件不完整，请停用后移除并重新下载</span>
       </div>

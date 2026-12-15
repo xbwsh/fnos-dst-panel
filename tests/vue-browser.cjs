@@ -5,6 +5,7 @@ async function test(browser){
  const page=await browser.newPage({viewport:{width:1180,height:820}})
  page.setDefaultTimeout(3500)
  const errors=[],posts=[]
+ let keyConfigured=false
  let scanned=false,score=null,scanCount=0
  page.on('dialog',async d=>{errors.push(d.message());await d.dismiss()})
  page.on('pageerror',e=>{console.log(e.message);errors.push(e.message)})
@@ -29,10 +30,11 @@ async function test(browser){
   }
   const body=route.request().postData()
   if(body==='schema\n123')return route.fulfill({json:{fields:[{key:'amount',label:'数量',default:1,options:[{label:'一',value:1},{label:'二',value:2}]}]}})
+  if(body==='catalog\nsettings')return route.fulfill({json:{hasKey:keyConfigured}})
   if(body==='catalog\nnetwork'||body==='catalog\ndiagnose'||body?.startsWith('catalog\nconfigure\n')){
     const done=body==='catalog\ndiagnose'
-    return route.fulfill({json:{config:{proxy:'',enabled:true,hasKey:false,interval:30,failover:true,dns:'smart'},running:false,services:[
-      {label:'工坊网页',host:'steamcommunity.com',error:done?'DNS 域名解析失败':'',at:done?1788888888:0,nodes:[]},
+    return route.fulfill({json:{config:{proxy:'',enabled:true,hasKey:true,interval:30,failover:true,dns:'smart'},running:false,services:[
+      {label:'关键词 API',host:'api.steampowered.com',error:done?'DNS 域名解析失败':'',at:done?1788888888:0,nodes:[]},
       {label:'物品详情 API',host:'api.steampowered.com',route:'优选直连',ms:123,at:done?1788888888:0,nodes:[{ip:'192.0.2.1',ms:36,dns:'系统 DNS'}]}
     ]}})
   }
@@ -224,7 +226,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.8.1.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.8.2.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -295,7 +297,7 @@ async function test(browser){
    assert.ok(layout.columns>=min&&layout.width<400)
    if(width===1920){
      await page.locator('.worldCard img').first().evaluate(img=>img.decode())
-     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.8.1.png'})
+     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.8.2.png'})
      await page.locator('#worldSearch').fill('season_start')
      await page.locator('#generation').click()
      await page.locator('#worldSearch').fill('season_start')
@@ -354,7 +356,7 @@ async function test(browser){
    await checkFixedHeader()
    const card=page.locator('#jitPanel')
    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
-   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.8.1-'+width+'.png'})
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.8.2-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
@@ -483,7 +485,7 @@ async function test(browser){
  await page.locator('.shell:not(.dark)').waitFor()
  await page.waitForTimeout(350)
  await checkFixedHeader()
- if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.8.1.png',fullPage:true})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.8.2.png',fullPage:true})
  for(const n of ['5','15','30','60'])await page.getByLabel('趋势时间范围').selectOption(n)
  for(const i of ['1','2','3','4','5'])await page.getByLabel('趋势指标').selectOption(i)
  await page.getByText('玩家峰值 2 人').waitFor()
@@ -503,6 +505,13 @@ async function test(browser){
  assert.deepEqual(await page.locator('.direct code').allTextContents(),['192.0.2.10:10999','192.0.2.10:11001'])
  await click('模组管理')
  await page.getByText('测试模组',{exact:true}).waitFor()
+ await page.getByText('配置 Steam Web API Key',{exact:true}).waitFor()
+ assert.equal(await page.locator('.workshop select[aria-label="工坊排序"]').count(),0)
+ assert(await page.getByRole('button',{name:'查询详情'}).isDisabled())
+ await page.locator('.workshop input').first().fill('456')
+ await click('查询详情')
+ await page.getByText('在线测试模组',{exact:true}).waitFor()
+ keyConfigured=true
  await click('网络设置与诊断')
  await click('检测 NAS 网络')
  await page.getByText(/DNS 域名解析失败/).waitFor()
@@ -510,7 +519,7 @@ async function test(browser){
  for(const width of [390,1280,1920,3840]){
    await page.setViewportSize({width,height:820})
    assert(await page.locator('.network').evaluate(e=>e.scrollWidth<=e.clientWidth+1))
-   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.8.1.png'})
+   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.8.2.png'})
  }
  await page.setViewportSize({width:390,height:820})
  await page.locator('.network select').first().selectOption('custom')
@@ -521,7 +530,7 @@ async function test(browser){
  await click('浏览热门')
  await page.getByText('在线测试模组',{exact:true}).waitFor()
  assert(await page.locator('.workshop').first().evaluate(e=>e.scrollWidth<=e.clientWidth+1))
- if(process.env.PREVIEW)await page.screenshot({path:'dist/mods-0.8.1.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/mods-0.8.2.png'})
  await click('收起结果')
  await page.locator('.workshop input').first().fill('https://steamcommunity.com/sharedfiles/filedetails/?id=456&lang=zh')
  await click('下载模组')

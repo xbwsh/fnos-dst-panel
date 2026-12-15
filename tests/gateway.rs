@@ -466,7 +466,10 @@ fn main() {
             assert!(
                 status.contains("\"running\":false")
                     && !status.contains("\"at\":0")
-                    && status.contains("指定代理"),
+                    && status.contains("指定代理")
+                    && status.contains("物品详情 API")
+                    && !status.contains("steamcommunity.com")
+                    && !status.contains("关键词 API"),
                 "{status}"
             );
             store("catalog\nconfigure\n\n\n1\nsmart\n30\n1", 200);
