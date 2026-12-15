@@ -435,6 +435,43 @@ fn main() {
         // Disposable Linux VM only. Stand in for the existing fake Steam depot.
         let base = PathBuf::from(env::var_os("TRIM_PKGVAR").unwrap());
         let exe = base.join("installs/vanilla/bin64/dontstarve_dedicated_server_nullrenderer_x64");
+        if std::path::Path::new("/browse-fixture").exists() {
+            let query = |input: &str| {
+                let ticket = store(&format!("catalog\n{input}"), 200);
+                let id = ticket
+                    .split_once("\"ticket\":\"")
+                    .unwrap()
+                    .1
+                    .split('"')
+                    .next()
+                    .unwrap();
+                for _ in 0..90 {
+                    let result = store(&format!("catalog\npoll\n{id}"), 200);
+                    if !result.contains("\"pending\":true") {
+                        return result;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100))
+                }
+                panic!("catalog timeout")
+            };
+            store("catalog\nsave\nhttp://invalid/path:80\nkeep", 409);
+            let cfg = store(
+                "catalog\nsave\nsocks5h://proxy.test:1080\n0123456789abcdef0123456789abcdef",
+                200,
+            );
+            assert!(cfg.contains("\"hasKey\":true") && !cfg.contains("abcdef"));
+            let first = query("trend\n1\nshowme");
+            assert!(
+                first.contains("HTTP 403")
+                    && first.contains("已切换")
+                    && first.contains("指定代理")
+            );
+            assert!(query("trend\n1\nshowme").contains("cacheAge"));
+            assert!(query("test-details").contains("3014076942"));
+            assert!(store("catalog\nsave\n\n", 200).contains("\"hasKey\":false"));
+            assert!(!query("trend\n1\nshowme").contains("cacheAge"));
+            println!("CATALOG_OK");
+        }
         let script = base.join("steamcmd/steamcmd.sh");
         let backup = std::fs::read(&script).unwrap();
         std::fs::write(&script,r#"#!/bin/sh

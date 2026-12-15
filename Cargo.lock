@@ -42,7 +42,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "dst-daemon"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "dst-dst",
  "dst-protocol",
@@ -53,18 +53,18 @@ dependencies = [
 
 [[package]]
 name = "dst-dst"
-version = "0.7.0"
+version = "0.7.1"
 
 [[package]]
 name = "dst-panel"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "dst-protocol",
 ]
 
 [[package]]
 name = "dst-protocol"
-version = "0.7.0"
+version = "0.7.1"
 
 [[package]]
 name = "either"

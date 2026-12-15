@@ -42,24 +42,59 @@ const total=computed(()=>job.value&&records.value[job.value.id]?.bytes||0)
 const delay=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms))
 let gone=false
 onBeforeUnmount(()=>{gone=true;stop.value=true})
-async function catalog(args:string[]){
+const configOpen=ref(false),hasKey=ref(false),proxy=ref(''),key=ref(''),clearKey=ref(false)
+const networkBusy=ref(false),networkNote=ref(''),summary=ref(''),diagnostics=ref<{name:string,message:string,bad:boolean}[]>([])
+function routeInfo(data:{source:string,route:string,ms:number,retried:boolean,cacheAge?:number,notice?:string}){
+  if(!data.source)return ''
+  const time=data.cacheAge==null?data.ms+' ms':Math.ceil(data.cacheAge/60)+' 分钟内的缓存'
+  return [data.source,data.route,time,data.retried&&data.cacheAge==null?'已重试':'',data.notice].filter(Boolean).join(' · ')
+}
+async function settings(save=false){
+  if(networkBusy.value)return
+  networkBusy.value=true;networkNote.value='';diagnostics.value=[]
+  try{
+    if(save&&/[\r\n]/.test(proxy.value+key.value))throw Error('配置不能含换行')
+    const result=await postRoom(save?['catalog','save',proxy.value.trim(),clearKey.value?'':key.value.trim()||'keep'].join('\n'):'catalog\nsettings')
+    proxy.value=result.proxy;hasKey.value=result.hasKey
+    key.value='';clearKey.value=false
+    if(save){networkNote.value='已保存，线路和搜索缓存已清空。';summary.value=''}
+    configOpen.value=true
+  }catch(e){error.value=(e as Error).message}
+  finally{networkBusy.value=false}
+}
+async function diagnose(){
+  networkBusy.value=true;networkNote.value='使用已保存的配置，从 NAS 发起请求。'
+  const probes=[['test-web','工坊网页'],['test-details','物品详情 API']]
+  if(hasKey.value)probes.push(['test-search','关键词 API'])
+  diagnostics.value=probes.map(([,name])=>({name,message:'检测中…',bad:false}))
+  try{
+    await Promise.all(probes.map(async ([op],i)=>{
+      const row=diagnostics.value[i]
+      try{row.message=routeInfo(await catalog([op],false))}
+      catch(e){row.bad=true;row.message=(e as Error).message}
+    }))
+  }finally{networkBusy.value=false}
+}
+async function catalog(args:string[],remember=true){
   const {ticket}=await postRoom(['catalog',...args].join('\n'))
-  for(let i=0;i<45&&!gone;i++){
-    await delay(500)
+  const until=Date.now()+119000
+  for(let i=0;!gone&&Date.now()<until;i++){
+    await delay(i<6?500:1200)
     const data=await postRoom('catalog\npoll\n'+ticket)
     if(data.pending)continue
-    for(const item of data.rows)records.value[item.id]=item
+    if(remember&&data.cacheAge==null)for(const item of data.rows)records.value[item.id]=item
     return data
   }
   throw Error('查询超时，请重试')
 }
 async function browse(n=1){
   if(loading.value)return
-  loading.value=true;error.value=''
+  loading.value=true;error.value='';summary.value=''
   if(n===1)query.value=term.value.trim()
   try{
     const id=parseId(query.value)
     const data=await catalog(id?['check',id]:[sort.value,String(n),query.value])
+    summary.value=routeInfo(data)
     results.value=data.rows;page.value=n;pages.value=data.pages
   }catch(e){error.value=(e as Error).message;page.value=0;results.value=[]}
   finally{loading.value=false}
@@ -135,8 +170,33 @@ async function run(action:'add'|'remove'|'cancel',value:string){
   <article class="workshop">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2>创意工坊</h2>
-      <a href="https://steamcommunity.com/app/322330/workshop/" target="_blank" rel="noopener noreferrer">Steam 原站 <ArrowUpRight :size="16"/></a>
+      <div class="flex flex-wrap items-center gap-3">
+      <NButton size="small" :disabled="networkBusy" @click="configOpen?(configOpen=false,key=''):settings()">{{configOpen?'收起网络设置':'网络设置与诊断'}}</NButton>
+      <a href="https://steamcommunity.com/app/322330/workshop/" target="_blank" rel="noopener noreferrer">Steam 原站 <ArrowUpRight :size="16"/></a></div>
     </div>
+    <section v-if="configOpen" class="task net">
+      <div class="flex items-center justify-between flex-wrap gap-2">
+        <strong>Steam 网络优化 · 自动选路</strong>
+        <NButton size="small" type="primary" :disabled="networkBusy||loading||checking" @click="diagnose">检测 NAS 网络</NButton>
+      </div>
+      <p>仅影响工坊查询。直连失败时会尝试其他地址，优选线路保留 10 分钟。SteamCMD 的下载线路保持原样。</p>
+      <small role="status">{{networkNote}}</small>
+      <div v-for="row in diagnostics" :key="row.name" :class="{warn:row.bad}"><b>{{row.name}}</b>　{{row.message}}</div>
+      <div class="net-fields">
+        <label>代理地址（选填）
+          <NInput v-model:value="proxy" :disabled="networkBusy" placeholder="留空自动直连"/>
+          <small>支持 http://主机:端口 或 socks5h://主机:端口。使用 NAS 能访问的代理，不支持账号密码。</small>
+        </label>
+        <label>Steam Web API Key · {{hasKey?'已设置':'选填'}}
+          <NInput type="password" autocomplete="off" v-model:value="key" :disabled="networkBusy||clearKey" :placeholder="hasKey?'留空保留已保存的密钥':'留空使用公开工坊'"/>
+          <small>用于按名称搜索，失败时自动改用工坊网页。密钥保存在应用私有目录，请通过 HTTPS 填写。</small>
+        </label>
+      </div>
+      <div class="flex items-center gap-3 flex-wrap">
+        <NButton size="small" :disabled="networkBusy||loading||checking" @click="settings(true)">保存网络设置</NButton>
+        <label v-if="hasKey"><input type="checkbox" v-model="clearKey" :disabled="networkBusy"/> 移除已保存的密钥</label>
+      </div>
+    </section>
     <form @submit.prevent="browse()">
       <NInput v-model:value="term" placeholder="输入模组名称、工坊 ID 或链接" clearable/>
       <select v-model="sort" :disabled="loading" aria-label="工坊排序" @change="browse()">
@@ -145,6 +205,8 @@ async function run(action:'add'|'remove'|'cancel',value:string){
       <NButton attr-type="submit" type="primary" :loading="loading">{{term.trim()?'搜索':'浏览热门'}}</NButton>
       <NButton v-if="parseId(term)" :disabled="locked||updating||!library.steam" @click="run('add',term)"><Download :size="16"/> 下载模组</NButton>
     </form>
+    <small v-if="loading" role="status">正在连接 Steam，遇到网络故障会自动重试…</small>
+    <small v-else-if="summary">{{summary}}</small>
     <p v-if="panel.management&&!library.steam">需要先到 <RouterLink to="/tools">安装与更新</RouterLink> 安装 SteamCMD。</p>
     <p v-else>支持可匿名下载的公开 UGC 模组。下载后在模组库选择房间，勾选并保存，下次开服生效。</p>
     <div v-if="job" class="task" role="status" :class="{warn:job.stage==='failed'}">
@@ -219,6 +281,11 @@ p{color:var(--sub);font-size:14px}
 a{color:var(--accent);font-weight:600}
 a svg{display:inline}
 .task{background:var(--bg);padding:12px 16px;border-radius:var(--dst-radius-group)}
+.net{display:grid;gap:10px}
+.net p{margin:0}
+.net-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:14px}
+.net-fields label{display:grid;gap:6px;min-width:0}
+.net small{color:var(--sub)}
 .warn{color:var(--warn)}
 progress{width:100%;height:6px;accent-color:var(--accent)}
 select{max-width:100%;padding:5px;background:var(--card);border:1px solid var(--line);border-radius:var(--dst-radius-control)}
