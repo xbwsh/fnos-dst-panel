@@ -129,7 +129,7 @@ fn serve(mut s: UnixStream) -> io::Result<()> {
     let mut writer = &s;
     let mut reply = |status: &str, mime: &str, b: &str| -> io::Result<()> {
         let s = &mut writer;
-        write!(s,"HTTP/1.1 {status}\r\nContent-Type: {mime}; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data:\r\nContent-Length: {}\r\n\r\n",b.len())?;
+        write!(s,"HTTP/1.1 {status}\r\nContent-Type: {mime}; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data: https://images.steamusercontent.com https://steamuserimages-a.akamaihd.net\r\nContent-Length: {}\r\n\r\n",b.len())?;
         s.write_all(b.as_bytes())
     };
     if method == "GET" && uri == "/health" {

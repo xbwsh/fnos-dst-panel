@@ -25,6 +25,70 @@ pub(super) fn list(cfg: &Path, name: &str) -> Result<Vec<String>> {
     }
     parse(&read(path)?)
 }
+use json::JsonValue as J;
+const BAD: &str = "模组参数不合法或过长，请恢复默认后重试";
+fn decode(raw: &str) -> Result<J> {
+    if raw.len() > 12000 {
+        return Err(BAD);
+    }
+    let data = json::parse(raw).map_err(|_| BAD)?;
+    if !data.is_object() {
+        return Err(BAD);
+    }
+    for (side, mods) in data.entries() {
+        if !matches!(side, "M" | "C") || !mods.is_object() {
+            return Err(BAD);
+        }
+        for (id, values) in mods.entries() {
+            if !workshop::valid(id) || !values.is_object() {
+                return Err(BAD);
+            }
+            for (k, v) in values.entries() {
+                if k.is_empty()
+                    || k.len() > 512
+                    || matches!(k, "__proto__" | "constructor" | "prototype")
+                    || !(v.is_boolean()
+                        || v.as_f64()
+                            .is_some_and(|x| x.is_finite() && x.abs() <= 9007199254740991.)
+                        || v.as_str().is_some_and(|s| s.len() <= 512))
+                {
+                    return Err(BAD);
+                }
+            }
+        }
+    }
+    Ok(data)
+}
+fn settings(cfg: &Path) -> Result<J> {
+    let path = cfg.join(".modopts");
+    if disk(path.try_exists())? {
+        decode(&read(path)?)
+    } else {
+        Ok(J::new_object())
+    }
+}
+fn literal(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' | '\\' => {
+                out.push('\\');
+                out.push(c)
+            }
+            c if c.is_ascii_control() => out.push_str(&format!("\\{:03}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+fn side(name: &str) -> &'static str {
+    if name == "Master" {
+        "M"
+    } else {
+        "C"
+    }
+}
 pub(super) fn summary(cfg: &Path) -> Result<String> {
     let json = |name| -> Result<String> {
         Ok(list(cfg, name)?
@@ -34,16 +98,30 @@ pub(super) fn summary(cfg: &Path) -> Result<String> {
             .join(","))
     };
     Ok(format!(
-        r#""modsM":[{}],"modsC":[{}]"#,
+        r#""modOptions":{},"modsM":[{}],"modsC":[{}]"#,
+        settings(cfg)?.dump(),
         json("Master")?,
         json("Caves")?
     ))
 }
-pub(super) fn lua(ids: &[String], engine: Option<&str>) -> String {
+pub(super) fn configured(
+    cfg: &Path,
+    name: &str,
+    ids: &[String],
+    engine: Option<&str>,
+) -> Result<String> {
+    Ok(lua(ids, engine, &settings(cfg)?[side(name)]))
+}
+fn lua(ids: &[String], engine: Option<&str>, options: &J) -> String {
     let mut out = String::from("return {");
     for id in ids {
+        let mut fields = String::new();
+        for (key, value) in options[id.as_str()].entries() {
+            let v = value.as_str().map(literal).unwrap_or_else(|| value.dump());
+            fields.push_str(&format!("[{}]={v},", literal(key)));
+        }
         out.push_str(&format!(
-            "[\"workshop-{id}\"]={{enabled=true,configuration_options={{}}}},"
+            "[\"workshop-{id}\"]={{enabled=true,configuration_options={{{fields}}}}},"
         ));
     }
     if let Some(jit) = engine {
@@ -57,7 +135,7 @@ pub(super) fn check(cfg: &Path, name: &str, ids: &[String]) -> Result<()> {
     if path.is_symlink() || cfg.join(name).is_symlink() {
         return Err(CUSTOM);
     }
-    if path.exists() && read(path)?.trim() != lua(ids, None).trim() {
+    if path.exists() && read(path)?.trim() != configured(cfg, name, ids, None)?.trim() {
         return Err(CUSTOM);
     }
     Ok(())
@@ -67,10 +145,16 @@ pub(super) fn save(
     current: &Path,
     pending: &Path,
     selected: Option<(&str, &str)>,
+    raw: Option<&str>,
     caves: bool,
     jit: bool,
 ) -> Result<()> {
     let base = root.parent().ok_or(IO)?;
+    let opts = match raw {
+        Some(s) => decode(s)?,
+        None => settings(current)?,
+    };
+    write(pending.join(".modopts"), &opts.dump())?;
     for name in ["Master", "Caves"] {
         let old = list(current, name)?;
         check(current, name, &old)?;
@@ -88,10 +172,11 @@ pub(super) fn save(
         }
         write(pending.join(format!(".mods-{name}")), &ids.join(","))?;
         if name == "Master" || caves {
-            write(
-                pending.join(name).join("modoverrides.lua"),
-                &lua(&ids, None),
-            )?
+            let text = lua(&ids, None, &opts[side(name)]);
+            if text.len() > 16384 {
+                return Err(BAD);
+            }
+            write(pending.join(name).join("modoverrides.lua"), &text)?
         }
     }
     Ok(())
@@ -103,7 +188,8 @@ pub(super) fn action(root: &Path, op: &str) -> Result<()> {
         return Err("请输入正确的创意工坊模组 ID");
     }
     match kind {
-        "add" => workshop::start(base, id),
+        "add" => workshop::start(base, id, false),
+        "update" => workshop::start(base, id, true),
         "remove" => {
             for i in 1..=LIMIT {
                 let cfg = room(root, i).join("config");
@@ -142,7 +228,8 @@ fn selections_survive_edits_and_are_private_to_each_room() {
         send(&format!("modset\n\n3014076942\njit\n{new}")).unwrap_err(),
         CONFLICT
     );
-    let response = send(&format!("modset\n123\n123\n{new}")).unwrap();
+    let opts = r#"{"M":{"123":{"a":false,"b":1,"c":"quote\""}},"C":{"123":{"a":true}}}"#;
+    let response = send(&format!("modopts\n{opts}\nmodset\n123\n123\n{new}")).unwrap();
     assert!(response.contains(r#""modsM":["123"],"modsC":["123"]"#));
     send(new).unwrap();
     let cfg = room(&root, 1).join("config");
@@ -154,6 +241,12 @@ fn selections_survive_edits_and_are_private_to_each_room() {
         )
     };
     send(&edit()).unwrap();
+    assert!(read(cfg.join("Master/modoverrides.lua"))
+        .unwrap()
+        .contains(r#"["a"]=false,["b"]=1,["c"]="quote\"","#));
+    assert!(read(cfg.join("Caves/modoverrides.lua"))
+        .unwrap()
+        .contains(r#"["a"]=true,"#));
     for name in ["Master", "Caves"] {
         assert_eq!(list(&cfg, name).unwrap(), ["123"]);
         assert!(list(&room(&root, 2).join("config"), name)

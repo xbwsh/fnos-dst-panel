@@ -79,7 +79,11 @@ form small{letter-spacing:0;font-size:12px;font-weight:400}form .actions{justify
 .worldTabs button{min-width:4.2em;white-space:nowrap}
 #modPanel{display:flex;flex-direction:column;min-height:0;overflow:auto;overscroll-behavior:contain}
 #modPanel a{color:var(--green);font-weight:600}
-#modRows>div{display:flex;align-items:center;gap:14px;padding:14px 4px;border-top:1px solid var(--line)}
+.modFields{flex-basis:100%;min-width:0;background:var(--bg);padding:12px;border-radius:var(--dst-radius-group)}
+.optionGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,210px),1fr));gap:12px;margin:12px 0}
+.optionGrid label{overflow-wrap:anywhere}
+.optionGrid select{min-width:0;width:100%}
+#modRows>div{display:flex;flex-wrap:wrap;align-items:center;gap:14px;padding:14px 4px;border-top:1px solid var(--line)}
 #modRows span{flex:1;min-width:0;overflow-wrap:anywhere}
 #modRows label{flex:none}
 .worldTabs button.current{background:white;color:var(--green);box-shadow:0 1px 5px #234e3720}

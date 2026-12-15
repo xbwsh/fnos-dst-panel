@@ -278,7 +278,7 @@ async function roomsApi(body,logs=false){
  const resp=await fetch('/app/dstpanel/api/rooms',opts)
  if(!resp.headers.get('content-type')?.includes('application/json'))throw Error('请重新登录飞牛管理员账号')
  const d=await resp.json()
- if(!resp.ok||d.error||!Array.isArray(logs==='players'?d.roster:logs?d.logs:d.rooms))throw Error(d.error||'房间服务暂不可用')
+ if(!resp.ok||d.error||!Array.isArray(logs==='schema'?d.fields:logs==='players'?d.roster:logs?d.logs:d.rooms))throw Error(d.error||'房间服务暂不可用')
  return d
 }
 async function loadRooms(){
@@ -337,13 +337,56 @@ function worldPrefix(){
  const m=encodeWorld('M'),c=encodeWorld('C')
  return m||c||editing?.worldM||editing?.worldC?'world\n'+m+'\n'+c+'\n':''
 }
+let modOptions={M:{},C:{}}
+function modFields(container,id,fields){
+ const sync=el('modSync').checked
+ container.replaceChildren()
+ for(const side of sync?['M']:['M','C']){
+   if(!modSelection[side].has(id))continue
+   const head=document.createElement('div'),reset=document.createElement('button')
+   reset.type='button';reset.className='sub';reset.textContent='恢复默认'
+   const sides=sync?['M','C']:[side]
+   reset.onclick=()=>{
+     for(const key of sides)delete modOptions[key][id]
+     modFields(container,id,fields)
+   }
+   head.className='row'
+   head.append(sync?'地面与洞穴':side==='M'?'地面':'洞穴',reset)
+   container.append(head)
+   const grid=document.createElement('div')
+   grid.className='optionGrid'
+   for(const f of fields){
+     const label=document.createElement('label'),select=document.createElement('select')
+     const values=modOptions[side][id]||{}
+     const current=Object.hasOwn(values,f.key)?values[f.key]:undefined
+     const initial=f.options.find(o=>o.value===f.default)
+     label.append(f.label||f.key)
+     label.title=f.hint||f.key
+     select.add(new Option('默认'+(initial?' · '+(initial.label||String(initial.value)):''),''))
+     f.options.forEach((o,i)=>select.add(new Option(o.label||String(o.value),String(i))))
+     const index=f.options.findIndex(o=>o.value===current)
+     if(index>=0)select.value=String(index)
+     else if(current!==undefined)select.add(new Option('原值 · '+current,'old',true,true))
+     select.onchange=()=>{
+       for(const key of sides){
+         const opts=modOptions[key][id]??={}
+         if(!select.value)delete opts[f.key]
+         else opts[f.key]=select.value==='old'?current:f.options[Number(select.value)].value
+       }
+     }
+     label.append(select);grid.append(label)
+   }
+   container.append(grid)
+ }
+}
 function modsPrefix(){
  const {M,C}=modSelection
  if(!M.size&&!C.size&&!editing?.modsM?.length&&!editing?.modsC?.length)return ''
- return 'modset\n'+[...M].join(',')+'\n'+[...C].join(',')+'\n'
+ const settings={M:Object.fromEntries([...M].filter(id=>modOptions.M[id]).map(id=>[id,modOptions.M[id]])),C:Object.fromEntries([...C].filter(id=>modOptions.C[id]).map(id=>[id,modOptions.C[id]]))}
+ return 'modopts\n'+JSON.stringify(settings)+'\nmodset\n'+[...M].join(',')+'\n'+[...C].join(',')+'\n'
 }
 el('modSync').onchange=()=>{
- if(el('modSync').checked)modSelection.C=new Set(modSelection.M)
+ if(el('modSync').checked){modSelection.C=new Set(modSelection.M);modOptions.C=JSON.parse(JSON.stringify(modOptions.M))}
  drawMods()
 }
 function drawMods(){
@@ -356,7 +399,24 @@ function drawMods(){
    const row=document.createElement('div'),title=document.createElement('span')
    title.textContent=(name?name+' · ':'')+id+(ready?'':' · 文件缺失，请取消勾选')+(id==='3014076942'?' · 不能与 LuaJIT 同时启用':'')
    row.append(title)
-   const boxes={}
+   const boxes={},settings=document.createElement('div'),button=document.createElement('button')
+   settings.className='modFields';settings.hidden=true
+   button.type='button';button.className='sub';button.textContent='配置'
+   const updateButton=()=>{button.disabled=!ready||(!modSelection.M.has(id)&&!modSelection.C.has(id))}
+   updateButton()
+   button.onclick=async()=>{
+     if(!settings.hidden){settings.hidden=true;button.textContent='配置';return}
+     button.textContent='收起';settings.hidden=false;settings.textContent='正在读取配置…'
+     try{
+       const {fields,skipped}=await roomsApi('schema\n'+id,'schema')
+       if(!row.isConnected||settings.hidden)return
+       modFields(settings,id,fields)
+       if(!fields.length)settings.append('该模组没有可显示的参数。')
+       if(skipped)settings.append('部分复杂参数未显示，沿用默认值。')
+     }catch(err){settings.textContent=err.message}
+   }
+   row.append(button)
+
    for(const key of ['M','C']){
      const label=document.createElement('label'),box=document.createElement('input')
      boxes[key]=box
@@ -373,16 +433,18 @@ function drawMods(){
          boxes[side].checked=box.checked
          if(!ready)boxes[side].disabled=true
        }
+       updateButton();settings.hidden=true;button.textContent='配置'
      }
      label.append(box,text)
      row.append(label)
    }
-   rows.append(row)
+   row.append(settings);rows.append(row)
  }
 }
 function initWorld(r){
+ modOptions=JSON.parse(JSON.stringify({M:r?.modOptions?.M||{},C:r?.modOptions?.C||{}}))
  modSelection={M:new Set(r?.modsM),C:new Set(r?.modsC)}
- el('modSync').checked=modSelection.M.size===modSelection.C.size&&[...modSelection.M].every(id=>modSelection.C.has(id))
+ el('modSync').checked=modSelection.M.size===modSelection.C.size&&[...modSelection.M].every(id=>modSelection.C.has(id)&&JSON.stringify(modOptions.M[id]||{})===JSON.stringify(modOptions.C[id]||{}))
  world={M:decodeWorld(r?.worldM),C:decodeWorld(r?.worldC)}
  el('tabC').disabled=!el('caves').checked
  showTab('Room')
@@ -578,7 +640,13 @@ async function fillPassword(r){
    put('formError','房间密码读取失败，请关闭编辑页并刷新后重试。')
  }
 }
+let draftOpen=false
+function openMods(r){
+ if(!draftOpen)editRoom(r)
+ showTab('Mods')
+}
 function editRoom(r){
+ draftOpen=true
  editing=r
  el('roomForm').reset()
  put('formError','')
@@ -624,6 +692,7 @@ function editRoom(r){
  el('roomName').focus()
 }
 function closeEditor(){
+ draftOpen=false
  ++passwordSeq
  el("roomPass").value=""
  showEditor(false)
@@ -864,5 +933,5 @@ el('install').onclick=()=>loadSteam(installed?'update':'install')
 el('gameInstall').onclick=()=>loadSteam(gameReady?'game/update':'game/install')
 el('repair').onclick=()=>loadSteam('game/validate')
 el('verify').onclick=()=>loadSteam('verify')
- return {sync,editRoom,manageToken,askDelete,viewLog,viewMonitor,loadSteam,openTools,closeEditor,requestConfirm}
+ return {sync,editRoom,openMods,hasDraft:()=>draftOpen,manageToken,askDelete,viewLog,viewMonitor,loadSteam,openTools,closeEditor,requestConfirm}
 }

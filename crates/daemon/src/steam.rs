@@ -1,8 +1,10 @@
 //! Only the daemon owns SteamCMD. A single filesystem lock also gates fnOS stop.
+pub mod catalog;
 mod console;
 mod download;
 pub mod game;
 pub mod jit;
+pub mod schema;
 pub mod updates;
 pub mod workshop;
 use dst_dst::{binary, loader, quote};

@@ -10,6 +10,8 @@ struct Job {
     id: String,
     stage: &'static str,
     started: Instant,
+    bytes: u64,
+    update: bool,
     message: &'static str,
 }
 pub fn valid(id: &str) -> bool {
@@ -30,7 +32,7 @@ fn directory(p: &Path) -> R<()> {
 fn regular(p: &Path) -> bool {
     !p.is_symlink() && p.is_file()
 }
-fn checked_content(item: &Path, id: &str) -> R<PathBuf> {
+pub(super) fn checked_content(item: &Path, id: &str) -> R<PathBuf> {
     let path = content(item, id);
     if !valid(id)
         || path.ancestors().take(6).any(|p| p.is_symlink())
@@ -83,8 +85,19 @@ pub fn info(root: &Path) -> String {
         .map(|id| {
             let item = library(root).join(&id);
             let m = meta(&item);
+            let acf = manifest(&item)
+                .ok()
+                .and_then(|t| section(&t, "WorkshopItemsInstalled", &id))
+                .unwrap_or_default();
+            let mut parts = acf.split_whitespace();
+            let version = parts
+                .find(|k| *k == "\"manifest\"")
+                .and_then(|_| parts.next())
+                .map(|v| v.trim_matches('"'))
+                .filter(|v| digits_only(v))
+                .unwrap_or("");
             format!(
-                r#"{{"id":"{id}","ready":{}{m}}}"#,
+                r#"{{"id":"{id}","manifest":"{version}","ready":{}{m}}}"#,
                 available(root, &id) && !m.is_empty()
             )
         })
@@ -100,11 +113,11 @@ pub fn info(root: &Path) -> String {
                 "null".into()
             };
             format!(
-                r#"{{"id":"{}","stage":"{}","elapsed":{},"message":{},"control":{control}}}"#,
+                r#"{{"id":"{}","stage":"{}","elapsed":{},"bytes":{},"update":{},"message":{},"control":{control}}}"#,
                 j.id,
                 j.stage,
                 j.started.elapsed().as_secs(),
-                quote(j.message)
+                j.bytes,j.update,quote(j.message)
             )
         },
     );
@@ -143,7 +156,31 @@ pub fn remove(root: &Path, id: &str) -> R<()> {
     });
     Ok(())
 }
-pub fn start(root: &Path, id: &str) -> R<()> {
+fn publish(stage: &Path, target: &Path, update: bool) -> io::Result<()> {
+    if !update {
+        return fs::rename(stage, target);
+    }
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let a = CString::new(stage.as_os_str().as_bytes())?;
+    let b = CString::new(target.as_os_str().as_bytes())?;
+    // Both entries stay on the same volume. A failed exchange leaves the old mod intact.
+    if unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+pub fn start(root: &Path, id: &str, update: bool) -> R<()> {
     if !valid(id) {
         return Err("请输入正确的创意工坊模组 ID");
     }
@@ -152,9 +189,15 @@ pub fn start(root: &Path, id: &str) -> R<()> {
         .append(true)
         .open(root.join("steam.lock"))
         .map_err(|_| IO)?;
-    guard
-        .try_lock_shared()
-        .map_err(|_| "SteamCMD 正在维护，请稍后再试")?;
+    if update {
+        guard
+            .try_lock()
+            .map_err(|_| "更新模组前请停止所有房间并等待维护结束")?
+    } else {
+        guard
+            .try_lock_shared()
+            .map_err(|_| "SteamCMD 正在维护，请稍后再试")?
+    }
     if stopping() || task::info() != "null" {
         return Err("请等待当前下载或维护任务结束");
     }
@@ -163,10 +206,13 @@ pub fn start(root: &Path, id: &str) -> R<()> {
     }
     let dir = library(root);
     directory(&dir)?;
-    if dir.join(id).exists() {
+    if update && (!dir.join(id).is_dir() || dir.join(id).is_symlink()) {
+        return Err("模组不存在");
+    }
+    if !update && dir.join(id).exists() {
         return Err("模组已在库中，请勿重复添加");
     }
-    if items(root).len() >= 256 {
+    if !update && items(root).len() >= 256 {
         return Err("模组库已达到 256 项上限");
     }
     let id = id.to_owned();
@@ -176,6 +222,8 @@ pub fn start(root: &Path, id: &str) -> R<()> {
         id: id.clone(),
         stage: "running",
         started: Instant::now(),
+        bytes: 0,
+        update,
         message: "正在连接 Steam 创意工坊",
     });
     let spawn = thread::Builder::new()
@@ -188,10 +236,17 @@ pub fn start(root: &Path, id: &str) -> R<()> {
                 ("cancelled", "下载已取消")
             } else if let Err(e) = result {
                 ("failed", e)
-            } else if fs::rename(&stage, dir.join(&id)).is_err() {
+            } else if publish(&stage, &dir.join(&id), update).is_err() {
                 ("failed", IO)
             } else {
-                ("done", "已加入模组库，请在房间配置中启用")
+                (
+                    "done",
+                    if update {
+                        "模组已更新，下次开服生效"
+                    } else {
+                        "已加入模组库，请在房间配置中启用"
+                    },
+                )
             };
             if stage.is_dir() && !stage.is_symlink() {
                 let _ = fs::remove_dir_all(stage);
@@ -244,9 +299,19 @@ fn download(client: &Path, dir: &Path, stage: &Path, id: &str) -> R<()> {
         .map_err(|_| "SteamCMD 无法启动，请先验证启动")?;
     let start = Instant::now();
     let mut success = false;
+    let mut tick = Instant::now();
     loop {
         let status = child.try_wait().map_err(|_| IO)?;
         let text = out.sample();
+        if tick.elapsed().as_secs() >= 2 {
+            tick = Instant::now();
+            let mut count = 0;
+            if let Ok(bytes) = check_tree(&stage.join("steamapps/workshop"), 0, &mut count) {
+                if let Some(job) = JOB.lock().unwrap().as_mut() {
+                    job.bytes = bytes
+                }
+            }
+        }
         if text.contains("Downloading item") {
             progress("正在下载模组文件")
         }

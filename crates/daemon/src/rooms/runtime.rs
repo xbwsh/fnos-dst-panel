@@ -269,7 +269,7 @@ fn stage_runtime(plan: &Plan, module: &Path) -> Result<PathBuf> {
         private_dir(&run.join(shard))?;
         write(
             run.join(shard).join("modoverrides.lua"),
-            &mods::lua(&ids, Some(&engine)),
+            &mods::configured(&cfg, shard, &ids, Some(&engine))?,
         )?;
         mod_link(&cfg, &dir, &run, shard, true)?;
     }
@@ -359,7 +359,13 @@ fn isolated_mod_tree_and_early_failure() {
     for name in ["Master", "Caves"] {
         assert_eq!(
             fs::read_to_string(dir.join(name).join("modoverrides.lua")).unwrap(),
-            mods::lua(&ids(name), Some(&overrides("10100")))
+            mods::configured(
+                &room(&root, 1).join("config"),
+                name,
+                &ids(name),
+                Some(&overrides("10100"))
+            )
+            .unwrap()
         );
     }
     let state = Session::default();
@@ -376,7 +382,7 @@ fn isolated_mod_tree_and_early_failure() {
     for name in ["Master", "Caves"] {
         assert_eq!(
             fs::read_to_string(dir.join(name).join("modoverrides.lua")).unwrap(),
-            mods::lua(&ids(name), None)
+            mods::configured(&room(&root, 1).join("config"), name, &ids(name), None).unwrap()
         );
     }
     assert_eq!(fs::read_to_string(bin.join(exe)).unwrap(), "not executable");

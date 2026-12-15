@@ -12,6 +12,9 @@ use std::{
 };
 
 fn main() -> io::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("mod-schema") {
+        return steam::schema::worker();
+    }
     if std::env::args().nth(1).as_deref() == Some("check") {
         return snapshot().map(|_| ());
     }

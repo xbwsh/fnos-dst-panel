@@ -8,3 +8,5 @@ publish.workspace = true
 json = "0.12.4"
 dst-protocol = { path = "../protocol" }
 dst-dst = { path = "../dst" }
+mlua = { version = "0.11.4", features = ["lua51", "vendored"] }
+libc = "0.2.191"

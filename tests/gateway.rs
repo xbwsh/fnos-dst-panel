@@ -446,6 +446,7 @@ if test "$7" = 456; then sleep 30; exit 1; fi
 w="$2/steamapps/workshop"
 mkdir -p "$w/content/322330/$7"
 echo 'name = "Workshop Test"' > "$w/content/322330/$7/modinfo.lua"
+echo 'configuration_options={{name="toggle",default=false,options={{description="off",data=false},{description="on",data=true}}}}' >> "$w/content/322330/$7/modinfo.lua"
 echo '"AppWorkshop" { "appid" "322330" "WorkshopItemsInstalled" { "123" { "manifest" "123" "size" "321" } } }' > "$w/appworkshop_322330.acf"
 echo "Success. Downloaded item $7 to mock"
 "#).unwrap();
@@ -478,6 +479,9 @@ echo "Success. Downloaded item $7 to mock"
         assert!(!base.join("workshop/456").exists());
         store("workshop\nadd\n123", 200);
         assert!(wait_mod("done").contains("\"name\":\"Workshop Test\""));
+        assert!(store("schema\n123", 200).contains("\"key\":\"toggle\""));
+        store("workshop\nupdate\n123", 200);
+        assert!(wait_mod("done").contains("\"update\":true"));
         store("workshop\nadd\n123", 409);
         store("workshop\nremove\n123", 200);
         std::fs::write(&script, backup).unwrap();
@@ -690,7 +694,7 @@ echo saved >> "$dir/saves"
                 .split_once(r#""id":4,"#)
                 .unwrap()
                 .1
-                .split('}')
+                .split(r#""worldM":"#)
                 .next()
                 .unwrap();
             assert!(

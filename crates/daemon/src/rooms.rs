@@ -351,6 +351,12 @@ fn jit_options(config: &Path) -> String {
         .unwrap_or_else(|| JIT_DEFAULTS.into())
 }
 fn save(root: &Path, body: &str) -> Result<()> {
+    let (settings, body) = if let Some(rest) = body.strip_prefix("modopts\n") {
+        let (raw, rest) = rest.split_once('\n').ok_or("模组配置不完整")?;
+        (Some(raw), rest)
+    } else {
+        (None, body)
+    };
     let (selected, body) = if let Some(rest) = body.strip_prefix("modset\n") {
         let (m, rest) = rest.split_once('\n').ok_or("缺少地面模组")?;
         let (c, rest) = rest.split_once('\n').ok_or("缺少洞穴模组")?;
@@ -499,7 +505,7 @@ fn save(root: &Path, body: &str) -> Result<()> {
     if caves {
         shard(&pending, id, true)?
     }
-    mods::save(root, &current, &pending, selected, caves, jit)?;
+    mods::save(root, &current, &pending, selected, settings, caves, jit)?;
     world::save(root, id, &current, &pending, caves, input)?;
     let old = p.join(".old");
     if !create {
@@ -616,6 +622,12 @@ fn handle(root: &Path, body: Option<&str>) -> Result<String> {
                 r#"{{"protocol":1,"password":{}}}"#,
                 quote(field(&ini, "cluster_password")?)
             ));
+        }
+        if let Some(id) = input.strip_prefix("schema\n") {
+            return crate::steam::schema::read(root.parent().ok_or(IO)?, id);
+        }
+        if let Some(op) = input.strip_prefix("catalog\n") {
+            return crate::steam::catalog::request(root.parent().ok_or(IO)?, op);
         }
         if let Some(op) = input.strip_prefix("workshop\n") {
             mods::action(root, op)?;
