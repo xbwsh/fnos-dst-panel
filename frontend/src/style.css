@@ -51,6 +51,8 @@ article{background:var(--card);padding:22px;border-radius:var(--dst-radius-surfa
 .detail:last-child{border:0}
 dd,.detail b{text-align:right;overflow-wrap:anywhere}
 .rooms p{font-size:14px;margin-top:10px}
+.rooms .badge{display:inline-flex;align-items:center;gap:5px}
+.room-spinner{color:var(--accent)}
 .badge{padding:4px 10px;background:var(--bg);border-radius:var(--dst-radius-pill);font-size:13px;flex:none}
 .good,.primary{color:var(--accent);font-weight:600}
 .warn,.notice{color:var(--warn)}
@@ -93,6 +95,7 @@ summary{cursor:pointer;color:var(--accent)}
 @media(max-width:500px){nav svg{display:none}nav a{font-size:12px;padding:7px 4px}}
 
 @media(prefers-reduced-motion:no-preference){
+  .room-spinner{animation:panel-refresh 900ms linear infinite}
   .refresh-pending{animation:panel-refresh 1s linear 250ms infinite}
   @keyframes panel-refresh{to{transform:rotate(360deg)}}
 }

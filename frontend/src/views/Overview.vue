@@ -5,7 +5,7 @@ import {computed,inject} from 'vue'
 import {NButton} from 'naive-ui'
 import {controlsKey} from '../management/context'
 const controls=inject(controlsKey)!
-import {House,Users,MemoryStick} from '@lucide/vue'
+import {House,Users,MemoryStick,LoaderCircle} from '@lucide/vue'
 import {usePanel} from '../stores/panel'
 import {size} from '../api'
 const panel=usePanel()
@@ -27,7 +27,10 @@ const phases:Record<string,string>={'':'已关闭',running:'运行中',starting:
   <article v-for="room in panel.rooms" :key="room.id">
     <div class="flex justify-between gap-3 items-center">
       <h3>{{room.name}}</h3>
-      <span class="badge" :class="{good:room.phase==='running',warn:['failed','timeout'].includes(room.phase)}">{{phases[room.phase]??'未知'}}</span>
+      <span class="badge" role="status" :class="{good:room.phase==='running',warn:['failed','timeout'].includes(room.phase)}">
+        <LoaderCircle v-if="room.phase==='starting'" class="room-spinner" :size="15" aria-hidden="true"/>
+        {{phases[room.phase]??'未知'}}
+      </span>
     </div>
     <p>地面 {{room.port}}　{{room.caves?'洞穴 '+(room.port+1):'仅地面'}}</p>
     <div class="room-body"><div>

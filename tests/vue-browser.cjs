@@ -111,6 +111,19 @@ async function test(browser){
  await radius('.rooms .badge','9999px')
  // Hold a real polling cycle long enough to see transient spinners and reflow.
  const refresh=page.getByRole('button',{name:'刷新',exact:true})
+ const badge=page.locator('.rooms .badge').first()
+ const spinner=badge.locator('.room-spinner')
+ for(const [phase,label] of [['starting','开启中'],['failed','异常退出'],['starting','开启中'],['running','运行中'],['','已关闭']]){
+   room.phase=phase
+   await refresh.click()
+   await badge.filter({hasText:label}).waitFor()
+   if(phase==='starting'){
+     assert.equal(await spinner.evaluate(el=>el.getAnimations()[0]?.playState),'running')
+     await page.emulateMedia({reducedMotion:'reduce'})
+     assert.equal(await spinner.evaluate(el=>el.getAnimations().length),0)
+     await page.emulateMedia({reducedMotion:'no-preference'})
+   }else assert.equal(await spinner.count(),0)
+ }
  const toolbar=()=>page.locator('header').evaluate(header=>{
    const btn=header.querySelector('button')
    return [header.querySelector('.n-base-selection').getBoundingClientRect().x,
@@ -183,7 +196,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.4.3.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.4.4.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -243,7 +256,7 @@ async function test(browser){
    assert.ok(layout.columns>=min&&layout.width<400)
    if(width===1920){
      await page.locator('.worldCard img').first().evaluate(img=>img.decode())
-     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.4.3.png'})
+     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.4.4.png'})
      await page.locator('#worldSearch').fill('season_start')
      await page.locator('#generation').click()
      await page.locator('#worldSearch').fill('season_start')
@@ -301,7 +314,7 @@ async function test(browser){
    await page.setViewportSize({width,height})
    const card=page.locator('#jitPanel')
    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
-   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.4.3-'+width+'.png'})
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.4.4-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
