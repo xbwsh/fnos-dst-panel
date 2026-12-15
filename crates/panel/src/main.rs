@@ -62,7 +62,8 @@ fn upload(mut s: &UnixStream, headers: &str, initial: &[u8]) -> io::Result<bool>
     let Some(len) = header(headers, "Content-Length").and_then(|s| s.parse::<usize>().ok()) else {
         return Ok(false);
     };
-    if (!dst_protocol::route::SLOTS.contains(&slot) && slot != "linux_Mod.zip")
+    if (!dst_protocol::route::SLOTS.contains(&slot)
+        && !matches!(slot, "linux_Mod.zip" | "starvejit.tar.gz"))
         || !(1..=96 * 1024 * 1024).contains(&len)
         || initial.len() > len
         || header(headers, "Transfer-Encoding").is_some()

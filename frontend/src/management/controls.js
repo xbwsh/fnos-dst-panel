@@ -87,15 +87,15 @@ function loadOptions(bits='11111'){
 el('jitReset').onclick=()=>loadOptions()
 let steamData,scanning=''
 function showUpdates(){
- const d=steamData,g=d?.game,j=jitData,u=d?.updates||{}
+ const d=steamData,g=d?.game,j=engines.jit.data,s=engines.star.data,u=d?.updates||{}
  const checks=[]
- const waiting=scanning||u.busy||j.checking
+ const waiting=scanning||u.busy||j.checking||s.checking
  function show(key,badge,ready,local,remote,at,checking,failed,busy,repair=false){
    checking=!!(checking||scanning==='all'||scanning===key)
-   const engine=key==='jit'
+   const engine=engines[key]
    const format=n=>n?(engine?'v':'')+n:'—'
    const stale=at&&Date.now()/1000-at>=86400
-   const newer=ready&&local&&remote&&(engine?j.updateAvailable:Number(remote)>Number(local))
+   const newer=ready&&local&&remote&&(engine?engine.data.updateAvailable:Number(remote)>Number(local))
    let state='unknown',label=ready?'未检查':'未安装'
    if(checking){label='检查中';state='checking'}
    else if(failed){label='检查失败';state='warn'}
@@ -116,7 +116,7 @@ function showUpdates(){
    const check=el(key+'Refresh')
    const install=el(key==='steam'?'install':key+'Install')
    const manual=el(key+'Manual')
-   check.disabled=!!(scanning||checking||busy||(engine?jitPending:posting))
+   check.disabled=!!(scanning||checking||busy||(engine?engine.pending:posting))
    check.setAttribute('aria-busy',String(checking))
    check.textContent=checking?'检查中…':failed?'重新检查':'检查更新'
    manual.hidden=!ready||(engine&&state==='new')
@@ -138,16 +138,16 @@ function showUpdates(){
    const at=u.steamAt??u.checkedAt
    show('steam','badge',d.installed,d.version,u.steam,at,u.steamBusy??u.busy,u.steamFailedAt||at&&!u.steam,d.status.startsWith('running'))
  }
- if(j.version){
-   show('jit','jitBadge',j.installed,j.installed,j.version,j.checkedAt,j.checking,j.checkFailed,j.busy||jitPending)
+ for(const [key,{data:e,pending:postingEngine}] of Object.entries(engines)){
+   if(e.version)show(key,key+'Badge',e.installed,e.installed,e.version,e.checkedAt,e.checking,e.checkFailed,e.busy||postingEngine)
  }
  const count=checks.filter(v=>v==='new').length
  const pending=checks.filter(v=>v==='unknown').length
  const issues=checks.filter(v=>v==='warn').length
  const summary=[count&&count+' 项可更新',pending&&pending+' 项待检查',issues&&issues+' 项需处理'].filter(Boolean)
  put('updateSummary',waiting?'正在检查更新…':!d||!j.version?'正在读取组件信息':summary.join(' · ')||(checks.length?(checks.includes('local')?'未发现可用更新':'已安装组件均为最新'):'尚未安装组件'))
- put('scanHint',waiting?'正在查询公开版本，不影响运行中的房间。':count?'建议先保存并停止房间，再更新对应组件。':!checks.length?'先安装 SteamCMD，再安装专服。LuaJIT 为可选组件。':'同时检查专服、SteamCMD 和 LuaJIT，检查不会启动安装任务。')
- el('scanAll').disabled=!!(waiting||j.busy||jitPending||posting||!j.version)
+ put('scanHint',waiting?'正在查询公开版本，不影响运行中的房间。':count?'建议先保存并停止房间，再更新对应组件。':!checks.length?'先安装 SteamCMD，再安装专服。LuaJIT 为可选组件。':'同时检查专服、SteamCMD、JIT2 和 StarveJIT，检查不会启动安装任务。')
+ el('scanAll').disabled=!!(waiting||j.busy||s.busy||engines.jit.pending||engines.star.pending||posting||!j.version)
  put('scanText',waiting?'检查中…':'检查全部更新')
 }
 async function scan(key){
@@ -156,77 +156,82 @@ async function scan(key){
  showUpdates()
  try{
    await Promise.all([
-     key!=='jit'&&loadSteam('scan',key),
-     (key==='all'||key==='jit')&&engineAction('refresh')
+     !engines[key]&&loadSteam('scan',key),
+     ...Object.entries(engines).filter(([id,e])=>(key==='all'||key===id)&&e.data.version).map(([,e])=>e.action('refresh'))
    ])
  }finally{scanning='';showUpdates()}
 }
 el('scanAll').onclick=()=>scan('all')
-for(const key of ['game','steam','jit'])el(key+'Refresh').onclick=()=>scan(key)
+for(const key of ['game','steam','jit','star'])el(key+'Refresh').onclick=()=>scan(key)
 el('gameManual').onclick=()=>loadSteam('game/update')
 el('steamManual').onclick=()=>loadSteam('update')
-el('jitManual').onclick=()=>engineAction('reinstall')
-let jitData={},jitPending=false,jitUpload=null
-function drawEngine(engine){
- jitData=engine
- const locked=engine.busy||jitPending
- put('jitBadge',locked?'处理中':engine.installed?'已安装 v'+engine.installed:'未安装')
- put('jitInstall',engine.installed?(engine.version===engine.installed?'重新安装':'更新引擎'):'在线安装')
- el('jitAuto').checked=!!engine.autoUpdate
- el('jitAuto').disabled=locked||!engine.installed
- el('jitProgress').max=engine.size||1
- put('jitVersion',(engine.updateAvailable?'有新版本':'安装目标')+' v'+engine.version+' · '+(engine.checkedAt?'上次检查 '+new Date(engine.checkedAt*1000).toLocaleString():'内置版本信息，尚未联网检查'))
- el('jitLink').href='https://github.com/fesily/DontStarveLuaJIT2/releases/download/v'+engine.version+'/linux_Mod.zip'
- for(const id of ['jitRefresh','jitInstall','jitImport','jitCheck','jitRemove'])el(id).disabled=locked
- el('jitCheck').hidden=el('jitRemove').hidden=!engine.installed
- el('jitCancel').hidden=engine.checking||(!engine.busy&&!jitUpload)
- el('jitProgress').hidden=!engine.busy||!engine.bytes
- el('jitProgress').value=engine.bytes||0
- showUpdates()
- el('jitMsg').className=engine.checkFailed?'warn':''
- if(engine.checking)put('jitMsg','')
- else if(!jitPending)put('jitMsg',(['已检查正式版','发现新版本，安装前请停止全部房间'].includes(engine.message)?'':engine.message||'')+(engine.changed?' 专服构建已变化，将在启动时重新检查依赖。':'')+(engine.bytes?' · '+(engine.bytes/1048576).toFixed(1)+' MiB':''))
-}
-async function engineAction(op,file){
- if(jitPending)return
- if(op==='remove'&&!await requestConfirm('卸载 LuaJIT','所有房间将无法再加载此引擎。房间配置和存档会保留，自动更新将关闭。','卸载引擎','error'))return
- const reinstall=op==='reinstall'
- if(reinstall)op='install'
- if(op==='install'||op==='import'){
-   const version=jitData.version
-   const action=reinstall?'重新安装':op==='import'?'导入并安装':el('jitInstall').textContent
-   if(!await requestConfirm(action+' LuaJIT','将安装 DontStarveLuaJIT2 v'+version+'，所有房间共用此版本。该组件会在专服进程中运行，请确认你信任此来源。',action))return
-   if(version!==jitData.version)return put('jitMsg','安装版本已变更，请重新确认。')
+function bindEngine(key,title){
+ const star=key==='star'
+ el(key+'Manual').onclick=()=>engineAction('reinstall')
+ let data={},pending=false,upload=null
+ function drawEngine(engine){
+  data=engine
+  const locked=engine.busy||pending
+  put(key+'Badge',locked?'处理中':engine.installed?'已安装 v'+engine.installed:'未安装')
+  put(key+'Install',engine.installed?(engine.version===engine.installed?'重新安装':'更新引擎'):'在线安装')
+  el(key+'Auto').checked=!!engine.autoUpdate
+  el(key+'Auto').disabled=locked||!engine.installed
+  el(key+'Progress').max=engine.size||1
+  put(key+'Version',(engine.updateAvailable?'有新版本':'安装目标')+' v'+engine.version+' · '+(engine.checkedAt?'上次检查 '+new Date(engine.checkedAt*1000).toLocaleString():'内置版本信息，尚未联网检查'))
+  el(key+'Link').href=star?'https://github.com/f1sherb0y/StarveJIT/releases/download/v'+engine.version+'/StarveJIT-v'+engine.version+'-linux-x64-dst-server.tar.gz':'https://github.com/fesily/DontStarveLuaJIT2/releases/download/v'+engine.version+'/linux_Mod.zip'
+  for(const id of [key+'Refresh',key+'Install',key+'Import',key+'Check',key+'Remove'])el(id).disabled=locked
+  el(key+'Check').hidden=el(key+'Remove').hidden=!engine.installed
+  el(key+'Cancel').hidden=engine.checking||(!engine.busy&&!upload)
+  el(key+'Progress').hidden=!engine.busy||!engine.bytes
+  el(key+'Progress').value=engine.bytes||0
+  showUpdates()
+  el(key+'Msg').className=engine.checkFailed?'warn':''
+  if(engine.checking)put(key+'Msg','')
+  else if(!pending)put(key+'Msg',(['已检查正式版','发现新版本，安装前请停止全部房间'].includes(engine.message)?'':engine.message||'')+(engine.changed?' 专服构建已变化，将在启动时重新检查依赖。':'')+(engine.bytes?' · '+(engine.bytes/1048576).toFixed(1)+' MiB':''))
  }
- jitPending=true
- ++roomSeq
- if(file)jitUpload=new AbortController()
- drawEngine(jitData)
- if(op!=='refresh')put('jitMsg',file?'正在上传离线包…':'正在提交…')
- let result
- try{
-   if(file){
-     if(file.size!==jitData.size)throw Error('包大小不符，请下载上方链接对应版本')
-     const res=await fetch('/app/dstpanel/api/steam/import',{method:'POST',redirect:'manual',credentials:'same-origin',headers:{'X-DST-Action':'steamcmd','X-DST-Slot':'linux_Mod.zip'},body:file,signal:jitUpload.signal})
-     if(!res.ok)throw Error('上传失败，请检查房间状态和网关上传限制')
-   }
-   result=await roomsApi('engine\n'+op)
- }catch(e){put('jitMsg',e.name==='AbortError'?'已取消上传':e.message)}
- finally{
-   jitPending=false;jitUpload=null
-   if(result)drawRooms(result)
-   else{const msg=el('jitMsg').textContent;drawEngine(jitData);put('jitMsg',msg)}
+ async function engineAction(op,file){
+  if(pending)return
+  if(op==='remove'&&!await requestConfirm('卸载 '+title,'所有房间将无法再加载此引擎。房间配置和存档会保留，自动更新将关闭。','卸载引擎','error'))return
+  const reinstall=op==='reinstall'
+  if(reinstall)op='install'
+  if(op==='install'||op==='import'){
+    const version=data.version
+    const action=reinstall?'重新安装':op==='import'?'导入并安装':el(key+'Install').textContent
+    if(!await requestConfirm(action+' '+title,'将安装 '+title+' v'+version+'，所有房间共用此版本。该组件会在专服进程中运行，请确认你信任此来源。',action))return
+    if(version!==data.version)return put(key+'Msg','安装版本已变更，请重新确认。')
+  }
+  pending=true
+  ++roomSeq
+  if(file)upload=new AbortController()
+  drawEngine(data)
+  if(op!=='refresh')put(key+'Msg',file?'正在上传离线包…':'正在提交…')
+  let result
+  try{
+    if(file){
+      if(file.size!==data.size)throw Error('包大小不符，请下载上方链接对应版本')
+      const res=await fetch('/app/dstpanel/api/steam/import',{method:'POST',redirect:'manual',credentials:'same-origin',headers:{'X-DST-Action':'steamcmd','X-DST-Slot':star?'starvejit.tar.gz':'linux_Mod.zip'},body:file,signal:upload.signal})
+      if(!res.ok)throw Error('上传失败，请检查房间状态和网关上传限制')
+    }
+    result=await roomsApi('engine\n'+(star?'starvejit\n':'')+op)
+  }catch(e){put(key+'Msg',e.name==='AbortError'?'已取消上传':e.message)}
+  finally{
+    pending=false;upload=null
+    if(result)drawRooms(result)
+    else{const msg=el(key+'Msg').textContent;drawEngine(data);put(key+'Msg',msg)}
+  }
  }
+ el(key+'Auto').onchange=async()=>{
+  const enabled=el(key+'Auto').checked
+  el(key+'Auto').checked=!!data.autoUpdate
+  if(enabled&&!await requestConfirm('开启 '+title+' 自动更新','每天检查一次 '+title+' 正式版。所有房间停服且没有维护任务时，将自动下载并安装第三方原生组件。请确认你信任该项目。','开启自动更新'))return
+  return engineAction(enabled?'auto-on':'auto-off')
+ }
+ for(const op of ['Install','Check','Remove','Cancel'])el(key+op).onclick=()=>upload?upload.abort():engineAction(op.toLowerCase())
+ el(key+'Import').onclick=()=>el(key+'File').click()
+ el(key+'File').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)engineAction('import',f)}
+ return {draw:drawEngine,action:engineAction,get data(){return data},get pending(){return pending}}
 }
-el('jitAuto').onchange=async()=>{
- const enabled=el('jitAuto').checked
- el('jitAuto').checked=!!jitData.autoUpdate
- if(enabled&&!await requestConfirm('开启 LuaJIT 自动更新','每天检查一次 DontStarveLuaJIT2 正式版。所有房间停服且没有维护任务时，将自动下载并安装第三方原生组件。请确认你信任该项目。','开启自动更新'))return
- return engineAction(enabled?'auto-on':'auto-off')
-}
-for(const op of ['Install','Check','Remove','Cancel'])el('jit'+op).onclick=()=>jitUpload?jitUpload.abort():engineAction(op.toLowerCase())
-el('jitImport').onclick=()=>el('jitFile').click()
-el('jitFile').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)engineAction('import',f)}
+const engines={jit:bindEngine('jit','DontStarveLuaJIT2'),star:bindEngine('star','StarveJIT')}
 let removing=null,nextPort
 function askDelete(r){
  if(saving||r.phase&&r.phase!=='failed')return
@@ -262,13 +267,26 @@ el('deleteForm').onsubmit=async e=>{
 }
 function drawRooms(data){sync(data);refresh()}
 let modLibrary=[],modSelection={M:new Set(),C:new Set()}
-function sync({rooms:list,globalRev:rev,engine,nextPort:port,workshop}){
+function refreshChoices(saved){
+ for(const [id,value,label,installed] of [['optionJit','jit','JIT2',engines.jit.data.installed],['optionStar','starvejit','StarveJIT',engines.star.data.installed]]){
+   el(id).disabled=!installed&&saved!==value
+   put(id,label+(installed?'':' · 未安装'))
+ }
+}
+function sync({rooms:list,globalRev:rev,engine,starEngine,nextPort:port,workshop}){
  if(workshop&&JSON.stringify(modLibrary)!==JSON.stringify(workshop.items)){
    modLibrary=workshop.items
    if(!el('editor').hidden&&!el('modPanel').hidden)drawMods()
  }
  nextPort=port
- if(engine)drawEngine(engine)
+ const previous=[engines.jit.data.installed,engines.star.data.installed]
+ if(engine)engines.jit.draw(engine)
+ if(starEngine)engines.star.draw(starEngine)
+ const selector=el('runtimeEngine')
+ if(selector.onchange&&(previous[0]!==engines.jit.data.installed||previous[1]!==engines.star.data.installed)){
+   refreshChoices(selector.value)
+   selector.onchange()
+ }
  globalRev=rev||''
  sharedCount=list.filter(r=>r.shared).length
 }
@@ -658,16 +676,19 @@ function editRoom(r){
  el('autoRestart').checked=!!r?.auto
  loadOptions(r?.jitOptions)
  el('jitOptions').open=false
- const jitEnabled=el('jitEnabled')
- jitEnabled.checked=!!r?.jit
- jitEnabled.disabled=!jitData.installed&&!r?.jit
+ const selector=el('runtimeEngine')
+ const saved=r?.starvejit?'starvejit':r?.jit?'jit':'lua'
+ refreshChoices(saved)
+ selector.value=saved
  el('jitFallback').checked=r?.fallback!==false
- jitEnabled.onchange=()=>{
-   const jit=jitEnabled.checked
-   el('jitOptions').hidden=el('fallbackLabel').hidden=!jit
-   put('engineNote',jit?(jitData.installed?'仅此房间的地面和洞穴启用，启动后 90 秒内异常退出可回退原版。':'组件未安装。请关闭开关使用原版，或先安装组件。'):(jitData.installed?'已关闭，此房间使用原版 Lua。':'使用原版 Lua 即可开服。需要优化时可在「安装与更新」安装组件。'))
+ selector.onchange=()=>{
+   const {value}=selector
+   el('jitOptions').hidden=value!=='jit'
+   el('fallbackLabel').hidden=value==='lua'
+   const installed=(value==='jit'?engines.jit:engines.star).data.installed
+   put('engineNote',value==='lua'?(engines.jit.data.installed&&engines.star.data.installed?'地面和洞穴使用原版 Lua。':'在「安装与更新」安装引擎后即可选择。'):!installed?'组件未安装，请重新安装或选择原版 Lua。':'地面和洞穴共用此引擎。'+(value==='starvejit'?'故障上报已关闭。':''))
  }
- jitEnabled.onchange()
+ selector.onchange()
  for(const k of ['caves','pause','pvp'])el(k).checked=r?r[k]:k!=='pvp'
  showGuide('roomHelp',false)
  const own=r?.token&&!r.shared
@@ -717,7 +738,9 @@ el('roomForm').onsubmit=async e=>{
  for(const id of ['saveRoom','roomFields','worldPanel','modPanel','discard','close'])el(id).disabled=true
  put('saveRoom','正在保存…')
  try{
-   const engine=el('jitEnabled').checked?(el('jitFallback').checked?'jit\n':'strict\n'):''
+   const selected=el('runtimeEngine').value
+   const strict=!el('jitFallback').checked
+   const engine=selected==='starvejit'?(strict?'starvejit-strict\n':'starvejit\n'):selected==='jit'?(strict?'strict\n':'jit\n'):''
    const list=await roomsApi(modsPrefix()+worldPrefix()+'jitopts\n'+jitFields.map(id=>el(id).checked?'1':'0').join('')+'\n'+engine+(el('autoRestart').checked?'auto\n':'')+fields.join('\n'))
    drawRooms(list)
    closeEditor()

@@ -46,6 +46,7 @@ export interface Room {
   port:number
   caves:boolean
   jit:boolean
+  starvejit?:boolean
   reverted:boolean
   fallbackReason:string
   masterReady:boolean

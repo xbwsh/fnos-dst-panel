@@ -119,7 +119,7 @@ pub(super) fn build(p: &Path) -> String {
     let acf = fs::read_to_string(p.join(MANIFEST)).unwrap_or_default();
     build_id(&acf).unwrap_or_default().to_owned()
 }
-fn version(p: &Path) -> String {
+pub(super) fn version(p: &Path) -> String {
     let v = fs::read_to_string(p.join("version.txt")).unwrap_or_default();
     if digits(v.trim()) {
         v.trim().into()

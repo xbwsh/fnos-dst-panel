@@ -58,7 +58,7 @@
 </article>
 <article class="steam" id="jitPanel">
 <div class="componentRow">
-<div class="componentName"><span class="symbol"><svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M14 2 4 14h7l-1 8 10-12h-7z"/></svg></span><div><h2>LuaJIT 加速</h2><p>可选 · 实验性</p></div></div>
+<div class="componentName"><span class="symbol"><svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M14 2 4 14h7l-1 8 10-12h-7z"/></svg></span><div><h2>JIT2</h2><p>相对稳定 · 适合长期运行</p></div></div>
 <div class="releasePair"><div>当前版本<strong id="jitLocal">—</strong></div>
 <div>上游版本<strong id="jitRemote">—</strong></div></div>
 <span class="badge" id="jitBadge">读取中</span>
@@ -78,7 +78,7 @@ GitHub
 </div>
 <div class="jitWarning" role="note">
 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 1.5 21h21ZM12 9v5M12 17v.1"/></svg>
-<span><b>本面板不支持「璇儿」模组与 LuaJIT 同时启用。</b>使用该模组时，请在房间设置中关闭 LuaJIT 优化。</span>
+<span><b>本面板不支持「璇儿」模组与 LuaJIT 同时启用。</b>使用该模组时，请在房间设置中选择原版 Lua。</span>
 </div>
 <progress id="jitProgress" hidden aria-label="引擎下载进度"></progress>
 <p id="jitMsg" role="status"></p>
@@ -96,7 +96,47 @@ GitHub
 </div><small>该第三方原生模块将随游戏进程运行。首次使用请先备份存档并用测试房间验证。</small>
 </details>
 </article>
-<p class="sources">专服对比 SteamCMD.net 提供的公开分支 Build ID，SteamCMD 对比 Valve 运行时清单，LuaJIT 对比 GitHub 正式版。检查操作只查询版本。已开启的 LuaJIT 自动更新仍按原计划执行。</p>
+<article class="steam" id="starPanel">
+<div class="componentRow">
+<div class="componentName"><span class="symbol"><svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M14 2 4 14h7l-1 8 10-12h-7z"/></svg></span><div><h2>StarveJIT</h2><p>性能优先 · 实验性</p></div></div>
+<div class="releasePair"><div>当前版本<strong id="starLocal">—</strong></div>
+<div>上游版本<strong id="starRemote">—</strong></div></div>
+<span class="badge" id="starBadge">读取中</span>
+<div class="actions">
+<button id="starInstall" disabled>在线安装</button><button class="sub" id="starRefresh" disabled>检查更新</button><button class="cancel" id="starCancel" hidden>取消任务</button>
+</div>
+</div>
+<div class="componentMeta"><span id="starStamp"></span><label class="toggle"><input type="checkbox" id="starAuto" disabled>自动更新正式版</label>
+<div class="jitCredit">
+<span><b>StarveJIT</b> · 作者 f1sherb0y</span>
+<a href="https://github.com/f1sherb0y/StarveJIT" target="_blank" rel="noopener noreferrer" aria-label="在 GitHub 查看 StarveJIT 源码" title="f1sherb0y/StarveJIT">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 7-5 5 5 5M18 7l5 5-5 5M15 4 9 20"/></svg>
+GitHub
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg>
+</a>
+</div>
+</div>
+<div class="jitWarning" role="note">
+<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 1.5 21h21ZM12 9v5M12 17v.1"/></svg>
+<span><b>新引擎在高负载下有望获得更高性能。</b>兼容性问题可能更多，建议先备份存档。故障上报已关闭，使用「璇儿」请选原版 Lua。</span>
+</div>
+<progress id="starProgress" hidden aria-label="引擎下载进度"></progress>
+<p id="starMsg" role="status"></p>
+
+<details class="settings"><summary>离线导入与维护</summary>
+<p>可选组件 · StarveJIT · Linux x64。原版开服可跳过。安装前请停止所有房间，安装后不会自动启用。</p>
+<div class="routes">
+<strong id="starVersion">正在读取版本</strong>
+<p>启用后每天检查一次，仅在所有房间停服且没有维护任务时更新已安装的组件。所有房间共用引擎版本。</p>
+<p>网络较慢时可先下载 <a id="starLink" target="_blank" rel="noopener noreferrer">官方 Linux x64 专服包 ↗</a>，无需解压。程序会校验 SHA-256 和系统依赖。</p>
+<input id="starFile" type="file" hidden accept=".tar.gz,.tgz" aria-label="选择 StarveJIT 离线包">
+</div>
+<div class="actions"><button class="sub" id="starManual" hidden>重新安装</button><button class="sub" id="starImport" disabled>离线导入</button>
+<button class="sub" id="starCheck" hidden>检查依赖</button><button class="sub" id="starRemove" hidden>卸载引擎</button>
+</div><small>该第三方原生模块将随游戏进程运行。首次使用请先备份存档并用测试房间验证。</small>
+</details>
+</article>
+<p class="sources">专服对比 SteamCMD.net 提供的公开分支 Build ID，SteamCMD 对比 Valve 运行时清单，JIT2 和 StarveJIT 分别对比 GitHub 正式版。检查操作只查询版本。已开启的引擎自动更新仍按原计划执行。</p>
 </section>
 <section id="editor" hidden aria-labelledby="roomTitle">
 <form id="roomForm" autocomplete="off">
@@ -145,12 +185,15 @@ GitHub
 <div id="roomHelp" class="wide"></div>
 <small class="wide">清空密码并保存后，玩家可免密加入。令牌不会回显。建议使用 HTTPS。</small>
 <div class="wide jitSetting">
-<label class="switchRow">启用 LuaJIT 优化（实验性）<input id="jitEnabled" role="switch" type="checkbox" aria-describedby="jitConflict engineNote"></label>
-<small id="jitConflict">使用「璇儿」模组时，请关闭 LuaJIT 优化，两者无法在本面板中共存。</small>
+<label class="switchRow">运行引擎<select id="runtimeEngine" aria-describedby="engineGuide jitConflict engineNote">
+<option value="lua">原版 Lua</option><option id="optionJit" value="jit">JIT2</option><option id="optionStar" value="starvejit">StarveJIT</option>
+</select></label>
+<small id="engineGuide">JIT2 更稳定。StarveJIT 推出较晚，高负载下性能可能更好，也可能遇到更多兼容性问题。</small>
+<small id="jitConflict">使用「璇儿」模组时，请选择原版 Lua，两种加速引擎均不支持该组合。</small>
 <small id="engineNote"></small>
 <label class="wide toggle" id="fallbackLabel" hidden><input type="checkbox" id="jitFallback" checked>依赖不兼容或启动早期异常时回退原版</label>
 <details id="jitOptions" hidden>
-<summary>LuaJIT 配置 · 地面和洞穴共用</summary>
+<summary>JIT2 配置 · 地面和洞穴共用</summary>
 <label class="toggle"><input type="checkbox" id="jitCompile">启用 JIT 编译（关闭后用 LuaJIT 解释执行）</label>
 <label class="toggle"><input type="checkbox" id="jitHide">对普通模组隐藏全局 jit 变量</label>
 <label class="toggle"><input type="checkbox" id="jitIncremental">限制强制完整回收（可能增加内存占用）</label>

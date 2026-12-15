@@ -36,6 +36,7 @@ struct Shard {
     lua_us: Option<u64>,
     history: VecDeque<Point>,
     mapped: bool,
+    star: Option<&'static str>,
     loader: Option<&'static str>,
     current_vm: Option<(Instant, &'static str)>,
     vm: String,
@@ -78,7 +79,9 @@ fn mapped_stage(maps: &str) -> (&'static str, bool) {
         maps.lines()
             .any(|line| line.trim_end_matches(" (deleted)").ends_with(file))
     };
-    if has("/liblua51DS.so") || has("/liblua51DS_gengc.so") {
+    if has("/libstarvejit_dst.so") {
+        ("StarveJIT 库已加载，运行待确认", false)
+    } else if has("/liblua51DS.so") || has("/liblua51DS_gengc.so") {
         ("LuaJIT 库已加载", true)
     } else if has("/plugin_core_vm.so") {
         ("核心插件已加载，未发现 LuaJIT 库", false)
@@ -422,6 +425,17 @@ fn memory(n: Option<u64>) -> String {
 }
 
 #[test]
+fn star_shards_are_independent() {
+    let mut m = Monitor::default();
+    for name in ["Master", "Caves"] {
+        m.shards.entry(name).or_default();
+    }
+    m.consume("Master","[StarveJIT] Injected into DST Dedicated Server (build 765779): 80 Lua 5.1 C API entrypoints redirected -> StarveJIT (JIT=ON)");
+    assert_eq!(m.shards["Master"].engine(), "StarveJIT · JIT 已开启");
+    assert_eq!(m.shards["Caves"].engine(), "等待检测");
+    assert!(!mapped_stage("/x/libstarvejit_dst.so").1);
+}
+#[test]
 fn all_shards_must_report_world_state() {
     let mut m = Monitor::default();
     for name in ["Master", "Caves"] {
@@ -522,6 +536,19 @@ impl Monitor {
         }
     }
     pub fn consume(&mut self, name: &str, line: &str) -> bool {
+        if line
+            .trim()
+            .starts_with("[StarveJIT] Injected into DST Dedicated Server (build ")
+            && line.contains("entrypoints redirected -> StarveJIT (JIT=")
+        {
+            if let Some(s) = self.shards.get_mut(name) {
+                s.star = Some(match line.trim().rsplit_once("JIT=").map(|(_, val)| val) {
+                    Some("ON)" | "on)" | "1)" | "enabled)") => "StarveJIT · JIT 已开启",
+                    Some("OFF)" | "off)" | "0)" | "disabled)") => "StarveJIT · JIT 已关闭",
+                    _ => "StarveJIT · 已接入",
+                });
+            }
+        }
         if !line.contains("DSTP_") {
             // Only accept the engine's timestamped events, never chat or a bare pause.
             if let Some((time, msg)) = line
@@ -755,6 +782,8 @@ impl Shard {
             .map(|(_, name)| name);
         if current == Some("当前虚拟机为原版 Lua") {
             "当前虚拟机为原版 Lua"
+        } else if let Some(status) = self.star {
+            status
         } else if self.vm_at.is_some_and(fresh) {
             &self.vm
         } else if let Some(name) = current {

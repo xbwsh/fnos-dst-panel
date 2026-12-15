@@ -118,8 +118,8 @@ assert.equal(calls.at(-1)[1].body,'global\n\nset\ndemo-token')
 assert.equal(nodes.globalValue.value,'')
 vm.runInContext('editRoom(null)',context)
 assert.equal(nodes.tokenMode.value,'global')
-assert.equal(nodes.jitEnabled.disabled,true)
-assert.equal(nodes.jitEnabled.checked,false)
+assert.equal(nodes.optionJit.disabled,true)
+assert.equal(nodes.runtimeEngine.value,'lua')
 assert.equal(nodes.fallbackLabel.hidden,true)
 nodes.roomName.value='测试'
 nodes.autoRestart.checked=true
@@ -155,29 +155,38 @@ nodes.roomPass.value=''
 await nodes.roomForm.onsubmit({preventDefault(){}})
 assert.deepEqual(calls.at(-1)[1].body.split('\n').slice(-4,-2),['clear',''])
 console.log('Password UI OK')
+response.starEngine={checkedAt:Date.now()/1000,version:'1.2.2',installed:'1.2.2',busy:false}
 response.engine={version:'3.4.3',installed:'3.4.3',busy:false}
 await vm.runInContext("loadRooms()",context)
 vm.runInContext('editRoom(null)',context)
-assert.equal(nodes.jitEnabled.checked,false)
-assert.equal(nodes.jitEnabled.disabled,false)
-nodes.jitEnabled.checked=true
-nodes.jitEnabled.onchange()
+assert.equal(nodes.runtimeEngine.value,'lua')
+assert.equal(nodes.optionJit.disabled,false)
+nodes.runtimeEngine.value='jit'
+nodes.runtimeEngine.onchange()
 assert.equal(nodes.fallbackLabel.hidden,false)
 nodes.roomName.value='LuaJIT'
 await nodes.roomForm.onsubmit({preventDefault(){}})
 assert.ok(calls.at(-1)[1].body.startsWith('jitopts\n11111\njit\n0\n'))
+nodes.runtimeEngine.value='starvejit'
+nodes.runtimeEngine.onchange()
+assert.equal(nodes.jitOptions.hidden,true)
+assert.equal(nodes.fallbackLabel.hidden,false)
+await nodes.roomForm.onsubmit({preventDefault(){}})
+assert.ok(calls.at(-1)[1].body.startsWith('jitopts\n11111\nstarvejit\n0\n'))
+nodes.runtimeEngine.value='jit'
+nodes.runtimeEngine.onchange()
 nodes.jitFork.checked=false
 nodes.jitFallback.checked=false
 await nodes.roomForm.onsubmit({preventDefault(){}})
 assert.ok(calls.at(-1)[1].body.startsWith('jitopts\n11110\nstrict\n0\n'))
 vm.runInContext('editRoom({id:1,rev:"abc",name:"已有房间",jit:true,fallback:false,jitOptions:"00101"})',context)
-assert.equal(nodes.jitEnabled.checked,true)
+assert.equal(nodes.runtimeEngine.value,'jit')
 assert.equal(nodes.jitFallback.checked,false)
 assert.equal(nodes.jitCompile.checked,false)
 nodes.jitReset.onclick()
 assert.equal(nodes.jitCompile.checked,true)
-nodes.jitEnabled.checked=false
-nodes.jitEnabled.onchange()
+nodes.runtimeEngine.value='lua'
+nodes.runtimeEngine.onchange()
 assert.equal(nodes.fallbackLabel.hidden,true)
 await nodes.roomForm.onsubmit({preventDefault(){}})
 assert.ok(calls.at(-1)[1].body.startsWith('jitopts\n11111\n1\nabc\n'))
@@ -265,7 +274,7 @@ const now=Math.floor(Date.now()/1000)
 const data={installed:true,version:'1234',status:'ok',logs:[],ld32:true,game:{ready:true,version:'777',build:'98',task:'ok',logs:[]},updates:{game:103,steam:1234,checkedAt:now}}
 context.data=data
 run('renderSteam(data)')
-run('drawEngine({installed:"3.4.3",version:"3.5.0",checkedAt:data.updates.checkedAt,updateAvailable:true})')
+run('engines.jit.draw({installed:"3.4.3",version:"3.5.0",checkedAt:data.updates.checkedAt,updateAvailable:true})')
 assert.equal(nodes.updateSummary.textContent,'2 项可更新')
 assert.equal(nodes.gameBadge.textContent,'有更新')
 assert.equal(nodes.badge.textContent,'已是最新')
@@ -280,7 +289,7 @@ assert.equal(nodes.gameBadge.textContent,'检查中')
 assert.equal(nodes.badge.textContent,'已是最新')
 assert.equal(nodes.gameRefresh.disabled,true)
 data.updates.busy=data.updates.gameBusy=false
-run('drawEngine({...jitData,busy:true,checking:true})')
+run('engines.jit.draw({...engines.jit.data,busy:true,checking:true})')
 assert.equal(nodes.jitBadge.textContent,'检查中')
 assert.equal(nodes.jitRefresh.textContent,'检查中…')
 data.updates.gameFailedAt=now

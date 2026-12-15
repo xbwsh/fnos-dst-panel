@@ -532,8 +532,14 @@ echo "Success. Downloaded item $7 to mock"
             for _ in 0..700 {
                 let data = request(rooms, admin, 200);
                 if data
-                    .split_once("\"engine\":{")
-                    .is_some_and(|(_, engine)| engine.contains("\"busy\":false"))
+                    .split_once(if op.starts_with("starvejit\n") {
+                        "\"starEngine\":{"
+                    } else {
+                        "\"engine\":{"
+                    })
+                    .is_some_and(|(_, engine)| {
+                        engine.split('}').next().unwrap().contains("\"busy\":false")
+                    })
                 {
                     return data;
                 }
@@ -578,6 +584,34 @@ echo "Success. Downloaded item $7 to mock"
                     assert!(updated.contains("\"installed\":\"3.4.4\""), "{updated}");
                     assert!(updated.contains("\"updateAvailable\":false"));
                     println!("JIT_UPDATE_OK");
+                }
+                if std::path::Path::new("/sj-fixture.tgz").exists() {
+                    if std::path::Path::new("/sj-release.json").exists() {
+                        let meta = engine("starvejit\nrefresh");
+                        assert!(meta.contains("已检查正式版"), "{meta}");
+                        let installed = engine("starvejit\ninstall");
+                        assert!(installed.contains("\"installed\":\"1.2.2\""), "{installed}");
+                        let result = engine("starvejit\ncheck");
+                        assert!(result.contains("765779"), "{result}");
+                        println!("STAR_UPDATE_OK");
+                    }
+                    let file = base.join("steam-import/starvejit.tar.gz");
+                    std::fs::copy("/sj-fixture.tgz", &file).unwrap();
+                    let result = engine("starvejit\nimport");
+                    assert!(result.contains("\"installed\":\"1.2.2\""), "{result}");
+                    assert!(base.join("starvejit/engine/libstarvejit_dst.so").is_file());
+                    assert!(base.join("engine/mods/luajit/libInjector.so").is_file());
+                    assert!(!base
+                        .join("starvejit/engine/StarveJIT/starvejit-reporter")
+                        .exists());
+                    std::fs::write(&file, b"broken").unwrap();
+                    let failed = engine("starvejit\nimport");
+                    assert!(
+                        failed.contains("校验失败") && failed.contains("\"installed\":\"1.2.2\"")
+                    );
+                    assert!(engine("starvejit\nremove").contains("已移除"));
+                    assert!(base.join("engine/mods/luajit/libInjector.so").is_file());
+                    println!("STAR_ARCHIVE_OK");
                 }
                 assert!(engine("remove").contains("已移除"));
                 println!("JIT_ARCHIVE_OK")

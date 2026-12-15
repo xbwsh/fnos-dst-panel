@@ -76,6 +76,8 @@ fn log(s: &Session, line: String) {
         "symbol lookup error",
         "undefined symbol",
         "[ds-bootstrap]",
+        "[StarveJIT] Injected",
+        "libstarvejit",
         "plugin_core_vm",
         "[luajit][plugin] resolve",
         "current vm type:",
@@ -146,6 +148,7 @@ struct Plan {
     caves: bool,
     auto: bool,
     module: Option<PathBuf>,
+    star: bool,
     compat: Option<PathBuf>,
     allow_fallback: bool,
     secrets: Vec<String>,
@@ -252,6 +255,11 @@ fn stage_runtime(plan: &Plan, module: &Path) -> Result<PathBuf> {
         }
     }
     private_dir(&run.join("data/unsafedata"))?;
+    if plan.star {
+        // Keep the ordinary modoverrides links. JIT2's mod and plugins must not be loaded.
+        private_dir(&run.join("mods"))?;
+        return Ok(run.join("bin64"));
+    }
     write(
         run.join("data/unsafedata/ds_luajit_injector.path"),
         &format!("{}\n", module.join("libInjector.so").display()),
@@ -386,6 +394,41 @@ fn isolated_mod_tree_and_early_failure() {
         );
     }
     assert_eq!(fs::read_to_string(bin.join(exe)).unwrap(), "not executable");
+    handle(
+        &root,
+        Some("starvejit-strict\n0\n\nStar\n\nsurvival\n6\nfalse\ntrue\ntrue\nkeep\n\nset\ntoken"),
+    )
+    .unwrap();
+    let mut star = prepare(&root, 2).unwrap();
+    assert!(star.star && !star.allow_fallback && !plan.star);
+    star.bin = stage_runtime(&star, &base.join("starvejit/engine")).unwrap();
+    assert!(!star
+        .bin
+        .join("../data/unsafedata/ds_luajit_injector.path")
+        .exists());
+    assert!(!star.bin.join("../mods/luajit").exists());
+    for name in ["Master", "Caves"] {
+        assert!(!fs::read_to_string(
+            base.join("worlds/room-002")
+                .join(name)
+                .join("modoverrides.lua")
+        )
+        .unwrap()
+        .contains("luajit"));
+    }
+    star.module = Some(base.join("starvejit/engine"));
+    for name in ["Master", "Caves"] {
+        let mut command = Command::new("test");
+        engine_env(&star, name, &mut command);
+        let vars = command
+            .get_envs()
+            .map(|(k, v)| (k.to_str().unwrap(), v.unwrap().to_str().unwrap()))
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(vars["STARVEJIT_REPORTS"], "0");
+        assert!(vars["LD_PRELOAD"].ends_with("/starvejit/engine/libstarvejit_dst.so"));
+        assert!(!vars.keys().any(|k| k.starts_with("DS_LUAJIT")));
+    }
+    restore_mods(&star).unwrap();
     fs::remove_dir_all(base).unwrap()
 }
 fn prepare(root: &Path, id: u16) -> Result<Plan> {
@@ -457,6 +500,7 @@ fn prepare(root: &Path, id: u16) -> Result<Plan> {
         caves,
         auto: cfg.join(".auto").is_file(),
         module: None,
+        star: super::starvejit(&cfg),
         compat: None,
         allow_fallback: !cfg.join(".strict").is_file(),
         secrets: vec![
@@ -466,14 +510,42 @@ fn prepare(root: &Path, id: u16) -> Result<Plan> {
         ],
     })
 }
+fn engine_env(plan: &Plan, name: &str, cmd: &mut Command) {
+    let bin = &plan.bin;
+    if let Some(module) = &plan.module {
+        if plan.star {
+            cmd.env("LD_PRELOAD", module.join("libstarvejit_dst.so"))
+                .env("STARVEJIT_REPORTS", "0")
+                .env("STARVEJIT_DST_PLUGINS", "0");
+        } else {
+            let run = bin.parent().unwrap();
+            // v3.4.3 Linux exports its own constructor. Load the pinned real module
+            // directly so the linker resolves dependencies before world startup.
+            cmd.env("LD_PRELOAD", module.join("libInjector.so"))
+                .env("DS_LUAJIT_PLUGIN_DIR", module.join("plugins"))
+                .env("DS_LUAJIT_INJECTOR", module.join("libInjector.so"))
+                .env("DS_LUAJIT_MODS_ROOT", run.join("mods"))
+                .env(
+                    "DS_LUAJIT_MODOVERRIDES_PATH",
+                    run.join(name).join("modoverrides.lua"),
+                );
+        }
+    }
+}
 fn launch(plan: &Plan, s: &Session, name: &'static str) -> io::Result<Child> {
     let (r, w) = io::pipe()?;
     let bin = &plan.bin;
-    let libs = std::env::join_paths(plan.compat.iter().cloned().chain([
-        bin.clone(),
-        bin.join("lib64"),
-        bin.parent().unwrap().join("lib64"),
-    ]))
+    let libs = std::env::join_paths(
+        plan.compat
+            .iter()
+            .chain(plan.module.iter().filter(|_| plan.star))
+            .cloned()
+            .chain([
+                bin.clone(),
+                bin.join("lib64"),
+                bin.parent().unwrap().join("lib64"),
+            ]),
+    )
     .map_err(io::Error::other)?;
     let mut cmd = Command::new(bin.join("dontstarve_dedicated_server_nullrenderer_x64"));
     cmd.current_dir(bin)
@@ -503,19 +575,7 @@ fn launch(plan: &Plan, s: &Session, name: &'static str) -> io::Result<Child> {
             .arg(ugc)
             .arg("-skip_update_server_mods");
     }
-    if let Some(module) = &plan.module {
-        let run = bin.parent().unwrap();
-        // v3.4.3 Linux exports its own constructor. Load the pinned real module
-        // directly so the linker resolves dependencies before world startup.
-        cmd.env("LD_PRELOAD", module.join("libInjector.so"))
-            .env("DS_LUAJIT_PLUGIN_DIR", module.join("plugins"))
-            .env("DS_LUAJIT_INJECTOR", module.join("libInjector.so"))
-            .env("DS_LUAJIT_MODS_ROOT", run.join("mods"))
-            .env(
-                "DS_LUAJIT_MODOVERRIDES_PATH",
-                run.join(name).join("modoverrides.lua"),
-            );
-    }
+    engine_env(plan, name, &mut cmd);
     // Linux PR_SET_PDEATHSIG. The owning worker stays alive until it has reaped the process.
     let parent = std::process::id();
     unsafe {
@@ -806,22 +866,32 @@ pub(super) fn action(root: &Path, input: &str) -> Result<Option<String>> {
                         if room(&root, id).join("config/.jit").is_file()
                             && worker.lock().unwrap().fallback_reason.is_none()
                         {
-                            match crate::steam::jit::check(&plan.root).and_then(
-                                |(module, compat)| {
-                                    plan.compat = compat;
-                                    stage_runtime(&plan, &module).map(|bin| (module, bin))
-                                },
-                            ) {
+                            let engine = if plan.star {
+                                &crate::steam::jit::STAR
+                            } else {
+                                &crate::steam::jit::JIT
+                            };
+                            match engine.check(&plan.root).and_then(|(module, compat)| {
+                                plan.compat = compat;
+                                stage_runtime(&plan, &module).map(|bin| (module, bin))
+                            }) {
                                 Ok((module, bin)) => {
                                     plan.bin = bin;
                                     plan.module = Some(module);
                                     log(
                                         &worker,
-                                        "DontStarveLuaJIT2 依赖检查通过，等待各分片回报实际引擎"
-                                            .into(),
+                                        format!(
+                                            "{} 依赖检查通过，等待各分片回报实际引擎",
+                                            if plan.star {
+                                                "StarveJIT"
+                                            } else {
+                                                "DontStarveLuaJIT2"
+                                            }
+                                        ),
                                     );
                                 }
                                 Err(msg) => {
+                                    plan.compat = None;
                                     log(&worker, msg.into());
                                     if restore_mods(&plan).is_err() || !plan.allow_fallback {
                                         worker.lock().unwrap().phase = "failed";

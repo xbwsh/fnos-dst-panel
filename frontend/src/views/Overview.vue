@@ -41,12 +41,12 @@ const phases:Record<string,string>={'':'已关闭',running:'运行中',starting:
     <p>{{room.token?(room.shared?'全局令牌':'独立令牌'):'待配置令牌'}} · {{room.locked?'需要密码':'公开加入'}}</p>
     <p v-if="room.phase==='starting'||room.phase==='unconfirmed'">地面 {{room.masterReady?'就绪':'等待响应'}} <span v-if="room.caves"> · 洞穴 {{room.cavesReady?'就绪':'等待响应'}}</span></p>
     <template v-if="room.jit">
+      <p>已选 {{room.starvejit?'StarveJIT':'JIT2'}}</p>
       <p v-if="room.reverted" class="notice">{{ room.phase==='running'?'已回退原版':'上次回退' }}　{{room.fallbackReason}}</p>
       <template v-if="room.phase==='running'">
         <div class="detail">地面引擎 <b>{{room.reverted?'原版 Lua':room.masterVm}}</b></div>
         <div v-if="room.caves" class="detail">洞穴引擎 <b>{{room.reverted?'原版 Lua':room.cavesVm}}</b></div>
       </template>
-      <p v-else>已选 LuaJIT</p>
     </template>
     </div></div>
     <RoomActions :room="room"/>

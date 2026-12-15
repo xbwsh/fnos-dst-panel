@@ -130,7 +130,7 @@ fn summary(root: &Path, id: u16) -> Result<Option<String>> {
         p.join("cluster_token.txt").is_file()
     };
     Ok(Some(format!(
-        r#"{{"id":{},"rev":{},"name":{},"desc":{},"mode":{},"players":{},"pvp":{},"pause":{},"caves":{},"locked":{},"token":{},"shared":{},"port":{},"auto":{},"jit":{},"fallback":{},"jitOptions":{},{},{},{}}}"#,
+        r#"{{"id":{},"rev":{},"name":{},"desc":{},"mode":{},"players":{},"pvp":{},"pause":{},"caves":{},"locked":{},"token":{},"shared":{},"port":{},"auto":{},"jit":{},"starvejit":{},"fallback":{},"jitOptions":{},{},{},{}}}"#,
         id,
         quote(&read(p.join(".revision"))?),
         quote(value("cluster_name")?),
@@ -146,6 +146,7 @@ fn summary(root: &Path, id: u16) -> Result<Option<String>> {
         game_port(id),
         p.join(".auto").is_file(),
         p.join(".jit").is_file(),
+        starvejit(&p),
         !p.join(".strict").is_file(),
         quote(&jit_options(&p)),
         mods::summary(&p)?,
@@ -344,6 +345,9 @@ const JIT_DEFAULTS: &str = "11111";
 fn valid_options(s: &str) -> bool {
     s.len() == JIT_DEFAULTS.len() && s.bytes().all(|v| matches!(v, b'0' | b'1'))
 }
+fn starvejit(config: &Path) -> bool {
+    fs::read_to_string(config.join(".jit")).is_ok_and(|s| s == "starvejit")
+}
 fn jit_options(config: &Path) -> String {
     fs::read_to_string(config.join(".jit-options"))
         .ok()
@@ -380,8 +384,13 @@ fn save(root: &Path, body: &str) -> Result<()> {
     } else {
         (None, body)
     };
+    let star = body.starts_with("starvejit\n") || body.starts_with("starvejit-strict\n");
     let (jit, strict, body) = if let Some(rest) = body.strip_prefix("jit\n") {
         (true, false, rest)
+    } else if let Some(rest) = body.strip_prefix("starvejit\n") {
+        (true, false, rest)
+    } else if let Some(rest) = body.strip_prefix("starvejit-strict\n") {
+        (true, true, rest)
     } else if let Some(rest) = body.strip_prefix("strict\n") {
         (true, true, rest)
     } else {
@@ -488,7 +497,7 @@ fn save(root: &Path, body: &str) -> Result<()> {
         options.unwrap_or(&jit_options(&current)),
     )?;
     if jit {
-        write(pending.join(".jit"), "1")?
+        write(pending.join(".jit"), if star { "starvejit" } else { "1" })?
     }
     if strict {
         write(pending.join(".strict"), "1")?
@@ -634,7 +643,11 @@ fn handle(root: &Path, body: Option<&str>) -> Result<String> {
         } else if input == "benchmark" {
             bench::start(root.parent().ok_or(IO)?)?
         } else if let Some(op) = input.strip_prefix("engine\n") {
-            crate::steam::jit::start(root.parent().ok_or(IO)?, op)?
+            let (engine, op) = match op.strip_prefix("starvejit\n") {
+                Some(op) => (&crate::steam::jit::STAR, op),
+                None => (&crate::steam::jit::JIT, op),
+            };
+            engine.start(root.parent().ok_or(IO)?, op)?
         } else if input.starts_with("delete\n") {
             delete_room(root, input)?
         } else if input.starts_with("runtime\n") {
@@ -654,14 +667,15 @@ fn handle(root: &Path, body: Option<&str>) -> Result<String> {
         }
     }
     Ok(format!(
-        r#"{{"protocol":1,"rooms":[{}],"nextPort":{},"globalRev":{},"benchmark":{},"engine":{},"workshop":{}}}"#,
+        r#"{{"protocol":1,"rooms":[{}],"nextPort":{},"globalRev":{},"benchmark":{},"starEngine":{},"engine":{},"workshop":{}}}"#,
         rooms.join(","),
         next_slot(root)
             .map(game_port)
             .map_or_else(|| "null".into(), |p| p.to_string()),
         quote(&global_rev(root)?),
         bench::status(),
-        crate::steam::jit::info(root.parent().ok_or(IO)?),
+        crate::steam::jit::STAR.info(root.parent().ok_or(IO)?),
+        crate::steam::jit::JIT.info(root.parent().ok_or(IO)?),
         crate::steam::workshop::info(root.parent().ok_or(IO)?)
     ))
 }

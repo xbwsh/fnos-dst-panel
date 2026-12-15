@@ -283,7 +283,10 @@ fn terminate_group(child: &mut std::process::Child) -> io::Result<()> {
 fn interruptible(cmd: &mut Command) -> io::Result<std::process::Output> {
     interruptible_until(cmd, stopping)
 }
-fn interruptible_until(cmd: &mut Command, stop: fn() -> bool) -> io::Result<std::process::Output> {
+fn interruptible_until(
+    cmd: &mut Command,
+    stop: impl Fn() -> bool,
+) -> io::Result<std::process::Output> {
     if stop() {
         return Err(io::ErrorKind::Interrupted.into());
     }
