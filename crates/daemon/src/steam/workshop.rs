@@ -1,0 +1,414 @@
+//! Workshop items are immutable after publication. No mod Lua runs in the panel.
+use super::*;
+use std::sync::Mutex;
+type R<T> = Result<T, &'static str>;
+const IO: &str = "模组目录读写失败，请检查存储空间及权限";
+const ACF: &str = "steamapps/workshop/appworkshop_322330.acf";
+const INVALID: &str = "未取得有效的 UGC 模组，请核对 ID、可见性及下载权限";
+static JOB: Mutex<Option<Job>> = Mutex::new(None);
+struct Job {
+    id: String,
+    stage: &'static str,
+    started: Instant,
+    message: &'static str,
+}
+pub fn valid(id: &str) -> bool {
+    !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u64>().is_ok()
+}
+fn library(root: &Path) -> PathBuf {
+    root.join("workshop")
+}
+fn content(item: &Path, id: &str) -> PathBuf {
+    item.join("steamapps/workshop/content/322330").join(id)
+}
+fn directory(p: &Path) -> R<()> {
+    if p.is_symlink() {
+        return Err(IO);
+    }
+    fs::create_dir_all(p).map_err(|_| IO)
+}
+fn regular(p: &Path) -> bool {
+    !p.is_symlink() && p.is_file()
+}
+fn checked_content(item: &Path, id: &str) -> R<PathBuf> {
+    let path = content(item, id);
+    if !valid(id)
+        || path.ancestors().take(6).any(|p| p.is_symlink())
+        || !regular(&path.join("modinfo.lua"))
+        || !regular(&item.join(ACF))
+    {
+        return Err(INVALID);
+    }
+    Ok(path)
+}
+pub fn available(root: &Path, id: &str) -> bool {
+    valid(id) && checked_content(&library(root).join(id), id).is_ok()
+}
+fn items(root: &Path) -> Vec<String> {
+    let mut ids = Vec::new();
+    if let Ok(entries) = fs::read_dir(library(root)) {
+        for e in entries.flatten() {
+            let id = e.file_name().to_string_lossy().into_owned();
+            if valid(&id) && !e.path().is_symlink() && e.path().is_dir() {
+                ids.push(id)
+            }
+        }
+    }
+    ids.sort();
+    ids
+}
+fn meta(item: &Path) -> String {
+    let p = item.join("summary.tsv");
+    if !regular(&p) || fs::metadata(&p).map_or(true, |m| m.len() > 4096) {
+        return String::new();
+    }
+    let raw = fs::read_to_string(p).unwrap_or_default();
+    let fields: Vec<_> = raw.split('\t').collect();
+    let [name, author, version, bytes, added] = fields.as_slice() else {
+        return String::new();
+    };
+    let (Ok(bytes), Ok(added)) = (bytes.parse::<u64>(), added.parse::<u64>()) else {
+        return String::new();
+    };
+    format!(
+        r#","name":{},"author":{},"version":{},"bytes":{bytes},"added":{added}"#,
+        quote(name),
+        quote(author),
+        quote(version)
+    )
+}
+pub fn info(root: &Path) -> String {
+    let entries = items(root)
+        .into_iter()
+        .map(|id| {
+            let item = library(root).join(&id);
+            let m = meta(&item);
+            format!(
+                r#"{{"id":"{id}","ready":{}{m}}}"#,
+                available(root, &id) && !m.is_empty()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let slot = JOB.lock().unwrap();
+    let job = slot.as_ref().map_or_else(
+        || "null".to_owned(),
+        |j| {
+            let control = if j.stage == "running" {
+                task::info()
+            } else {
+                "null".into()
+            };
+            format!(
+                r#"{{"id":"{}","stage":"{}","elapsed":{},"message":{},"control":{control}}}"#,
+                j.id,
+                j.stage,
+                j.started.elapsed().as_secs(),
+                quote(j.message)
+            )
+        },
+    );
+    format!(
+        r#"{{"items":[{entries}],"job":{job},"steam":{}}}"#,
+        installed(&root.join(LIVE))
+    )
+}
+pub fn remove(root: &Path, id: &str) -> R<()> {
+    if !valid(id) {
+        return Err("模组编号无效");
+    }
+    let dir = library(root);
+    directory(&dir)?;
+    let item = dir.join(id);
+    if item.is_symlink() || !item.is_dir() {
+        return Err("模组不存在");
+    }
+    let mut slot = JOB.lock().unwrap();
+    if slot.as_ref().is_some_and(|j| j.stage == "running") {
+        return Err("请等待模组下载完成");
+    }
+    let trash = dir.join(format!(
+        ".removed-{id}-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    fs::rename(item, &trash).map_err(|_| IO)?;
+    if slot.as_ref().is_some_and(|j| j.id == id) {
+        *slot = None
+    }
+    let _ = thread::Builder::new().spawn(move || {
+        let _ = fs::remove_dir_all(trash);
+    });
+    Ok(())
+}
+pub fn start(root: &Path, id: &str) -> R<()> {
+    if !valid(id) {
+        return Err("请输入正确的创意工坊模组 ID");
+    }
+    let guard = File::options()
+        .create(true)
+        .append(true)
+        .open(root.join("steam.lock"))
+        .map_err(|_| IO)?;
+    guard
+        .try_lock_shared()
+        .map_err(|_| "SteamCMD 正在维护，请稍后再试")?;
+    if stopping() || task::info() != "null" {
+        return Err("请等待当前下载或维护任务结束");
+    }
+    if !installed(&root.join(LIVE)) {
+        return Err("请先安装 SteamCMD");
+    }
+    let dir = library(root);
+    directory(&dir)?;
+    if dir.join(id).exists() {
+        return Err("模组已在库中，请勿重复添加");
+    }
+    if items(root).len() >= 256 {
+        return Err("模组库已达到 256 项上限");
+    }
+    let id = id.to_owned();
+    let client = root.join(LIVE);
+    task::begin("workshop");
+    *JOB.lock().unwrap() = Some(Job {
+        id: id.clone(),
+        stage: "running",
+        started: Instant::now(),
+        message: "正在连接 Steam 创意工坊",
+    });
+    let spawn = thread::Builder::new()
+        .name("workshop".into())
+        .spawn(move || {
+            let _guard = guard;
+            let stage = dir.join(".download");
+            let result = download(&client, &dir, &stage, &id);
+            let (status, msg) = if !task::seal() || dst_protocol::stopping() {
+                ("cancelled", "下载已取消")
+            } else if let Err(e) = result {
+                ("failed", e)
+            } else if fs::rename(&stage, dir.join(&id)).is_err() {
+                ("failed", IO)
+            } else {
+                ("done", "已加入模组库，请在房间配置中启用")
+            };
+            if stage.is_dir() && !stage.is_symlink() {
+                let _ = fs::remove_dir_all(stage);
+            }
+            let mut slot = JOB.lock().unwrap();
+            if let Some(j) = slot.as_mut() {
+                j.stage = status;
+                j.message = msg;
+            }
+            task::clear();
+        });
+    if spawn.is_err() {
+        task::clear();
+        *JOB.lock().unwrap() = None;
+        return Err("无法创建下载任务");
+    }
+    Ok(())
+}
+fn progress(msg: &'static str) {
+    if let Some(j) = JOB.lock().unwrap().as_mut() {
+        j.message = msg
+    }
+}
+fn download(client: &Path, dir: &Path, stage: &Path, id: &str) -> R<()> {
+    if stage.is_symlink() {
+        return Err(IO);
+    }
+    if stage.exists() {
+        fs::remove_dir_all(stage).map_err(|_| IO)?
+    }
+    directory(stage)?;
+    let home = dir.join(".home");
+    directory(&home)?;
+    let mut cmd = command("./steamcmd.sh", client);
+    cmd.process_group(0)
+        .env("HOME", home)
+        .env("USER", "dstpanel")
+        .arg("+force_install_dir")
+        .arg(stage)
+        .args([
+            "+login",
+            "anonymous",
+            "+workshop_download_item",
+            "322330",
+            id,
+            "validate",
+            "+quit",
+        ]);
+    let (mut child, mut out) = console::Console::spawn(&mut cmd, dir, dir.join("output.log"))
+        .map_err(|_| "SteamCMD 无法启动，请先验证启动")?;
+    let start = Instant::now();
+    let mut success = false;
+    loop {
+        let status = child.try_wait().map_err(|_| IO)?;
+        let text = out.sample();
+        if text.contains("Downloading item") {
+            progress("正在下载模组文件")
+        }
+        success |= text.contains(&format!("Success. Downloaded item {id} "));
+        if let Some(s) = status {
+            if !s.success() || !success {
+                return Err("Steam 下载失败，请核对网络和 ID。仅支持允许匿名下载的公开 UGC 模组");
+            }
+            break;
+        }
+        if stopping() || start.elapsed() >= Duration::from_secs(1800) {
+            let _ = terminate_group(&mut child);
+            return Err("下载超时，请检查网络后重试");
+        }
+        thread::sleep(Duration::from_millis(180));
+    }
+    progress("正在校验模组和 Steam 清单");
+    let path = checked_content(stage, id)?;
+    let mut files = 0;
+    let bytes = check_tree(&path, 0, &mut files)?;
+    let acf = manifest(stage)?;
+    section(&acf, "WorkshopItemsInstalled", id).ok_or(INVALID)?;
+    let mut buf = Vec::new();
+    File::open(path.join("modinfo.lua"))
+        .and_then(|f| f.take(131072).read_to_end(&mut buf))
+        .map_err(|_| IO)?;
+    let text = String::from_utf8_lossy(&buf);
+    let prop = |key: &str| {
+        text.lines()
+            .find_map(|line| {
+                let (k, v) = line.split_once('=')?;
+                if k.trim() != key {
+                    return None;
+                }
+                let v = v.trim();
+                let ch = v.chars().next()?;
+                if !matches!(ch, '\'' | '"') {
+                    return None;
+                }
+                let (val, tail) = v[1..].split_once(ch)?;
+                if !tail.trim().is_empty() && !tail.trim().starts_with("--") {
+                    return None;
+                }
+                Some(val.trim())
+            })
+            .unwrap_or("")
+    };
+    let client_only = text.lines().any(|line| {
+        line.split_once('=').is_some_and(|(k, v)| {
+            k.trim() == "client_only_mod" && v.split("--").next().unwrap_or("").trim() == "true"
+        })
+    });
+    if client_only {
+        return Err("该模组声明仅供客户端使用，无需安装在专服");
+    }
+    let field = |key| {
+        prop(key)
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(100)
+            .collect::<String>()
+    };
+    let data = format!(
+        "{}\t{}\t{}\t{bytes}\t{}",
+        field("name"),
+        field("author"),
+        field("version"),
+        now()
+    );
+    File::options()
+        .create_new(true)
+        .write(true)
+        .open(stage.join("summary.tsv"))
+        .and_then(|mut f| std::io::Write::write_all(&mut f, data.as_bytes()))
+        .map_err(|_| IO)
+}
+fn check_tree(dir: &Path, depth: usize, files: &mut u32) -> R<u64> {
+    if depth > 32 {
+        return Err(INVALID);
+    }
+    let mut bytes = 0;
+    for entry in fs::read_dir(dir).map_err(|_| IO)? {
+        if stopping() {
+            return Err("下载已取消");
+        }
+        *files += 1;
+        if *files > 100000 {
+            return Err(INVALID);
+        }
+        let e = entry.map_err(|_| IO)?;
+        let t = e.file_type().map_err(|_| IO)?;
+        bytes += if t.is_dir() {
+            check_tree(&e.path(), depth + 1, files)?
+        } else if t.is_file() {
+            e.metadata().map_err(|_| IO)?.len()
+        } else {
+            return Err(INVALID);
+        };
+    }
+    Ok(bytes)
+}
+fn manifest(item: &Path) -> R<String> {
+    let p = item.join(ACF);
+    if !regular(&p) || fs::metadata(&p).map_err(|_| IO)?.len() > 1048576 {
+        return Err(INVALID);
+    }
+    fs::read_to_string(p).map_err(|_| INVALID)
+}
+// Copy only numeric fields from the requested Steam KeyValues entry.
+fn section(text: &str, key: &str, id: &str) -> Option<String> {
+    let mut it = text.split_whitespace().map(|x| x.trim_matches('"'));
+    it.find(|s| *s == key)?;
+    if it.next()? != "{" {
+        return None;
+    }
+    loop {
+        let item = it.next()?;
+        if item == "}" || it.next()? != "{" {
+            return None;
+        }
+        let mut fields = String::new();
+        loop {
+            let k = it.next()?;
+            if k == "}" {
+                break;
+            }
+            let v = it.next()?;
+            if k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && digits_only(v) {
+                fields.push_str(&format!("\"{k}\" \"{v}\"\n"))
+            }
+        }
+        if item == id {
+            return (!fields.is_empty()).then(|| format!("\"{id}\"\n{{\n{fields}}}\n"));
+        }
+    }
+}
+fn digits_only(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
+}
+pub fn stage(root: &Path, dir: &Path, ids: &[String]) -> R<()> {
+    if dir.is_symlink() {
+        return Err(IO);
+    }
+    if dir.exists() {
+        fs::remove_dir_all(dir).map_err(|_| IO)?
+    }
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let content = dir.join("steamapps/workshop/content/322330");
+    directory(&content)?;
+    let (mut installed, mut details) = (String::new(), String::new());
+    for id in ids {
+        let item = library(root).join(id);
+        let path = checked_content(&item, id)?;
+        let text = manifest(&item)?;
+        installed.push_str(&section(&text, "WorkshopItemsInstalled", id).ok_or(INVALID)?);
+        if let Some(d) = section(&text, "WorkshopItemDetails", id) {
+            details.push_str(&d)
+        }
+        std::os::unix::fs::symlink(path, content.join(id)).map_err(|_| IO)?;
+    }
+    let acf=format!("\"AppWorkshop\"\n{{\n\"appid\" \"322330\"\n\"WorkshopItemsInstalled\"\n{{\n{installed}}}\n\"WorkshopItemDetails\"\n{{\n{details}}}\n}}\n");
+    fs::write(dir.join(ACF), acf).map_err(|_| IO)
+}

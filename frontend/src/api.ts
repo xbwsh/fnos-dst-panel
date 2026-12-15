@@ -23,7 +23,14 @@ export interface Benchmark {
   wait:number
   result:null|{single:number;multi:number;workers:number;writeUs:number|null;readUs:number|null;at:number}
 }
+export interface Workshop {
+  steam:boolean
+  items:{id:string,ready:boolean,name?:string,author?:string,version?:string,bytes?:number}[]
+  job:null|{id:string,stage:'running'|'failed'|'cancelled'|'done',message:string,elapsed:number,control:null|{id:string,canCancel:boolean,cancelling:boolean}}
+}
 export interface Room {
+  modsM?:string[]
+  modsC?:string[]
   rev:string
   metrics:Metric[]
   cpu:number|null

@@ -75,6 +75,13 @@ form small{letter-spacing:0;font-size:12px;font-weight:400}form .actions{justify
 .worldTabs,.worldTools{display:flex;gap:6px;flex-wrap:wrap}
 .worldTabs{margin:14px 0;background:#eff4ef;border-radius:var(--dst-radius-group);padding:4px}
 .worldTabs button{flex:1;color:#526c63;background:transparent;font-size:14px;padding:9px 0}
+.worldTabs{flex-wrap:nowrap;overflow-x:auto}
+.worldTabs button{min-width:4.2em;white-space:nowrap}
+#modPanel{display:flex;flex-direction:column;min-height:0;overflow:auto;overscroll-behavior:contain}
+#modPanel a{color:var(--green);font-weight:600}
+#modRows>div{display:flex;align-items:center;gap:14px;padding:14px 4px;border-top:1px solid var(--line)}
+#modRows span{flex:1;min-width:0;overflow-wrap:anywhere}
+#modRows label{flex:none}
 .worldTabs button.current{background:white;color:var(--green);box-shadow:0 1px 5px #234e3720}
 
 .worldTools{align-items:center;margin:10px 0}
@@ -82,7 +89,7 @@ form small{letter-spacing:0;font-size:12px;font-weight:400}form .actions{justify
 .worldTools input[type=search]{flex:1;min-width:120px}
 .worldTools select{width:auto;font-size:13px}
 #editor{display:flex;flex-direction:column;min-height:0;container-type:inline-size}
-#editor:has(#worldPanel:not([hidden])){flex:1}
+#editor:has(:is(#worldPanel,#modPanel):not([hidden])){flex:1}
 #editor form{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;padding:18px}
 #roomForm>:is(.row,.worldTabs,.actions,#formError){flex:none}
 #roomForm>.row{margin-bottom:0}

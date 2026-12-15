@@ -261,7 +261,12 @@ el('deleteForm').onsubmit=async e=>{
  }
 }
 function drawRooms(data){sync(data);refresh()}
-function sync({rooms:list,globalRev:rev,engine,nextPort:port}){
+let modLibrary=[],modSelection={M:new Set(),C:new Set()}
+function sync({rooms:list,globalRev:rev,engine,nextPort:port,workshop}){
+ if(workshop&&JSON.stringify(modLibrary)!==JSON.stringify(workshop.items)){
+   modLibrary=workshop.items
+   if(!el('editor').hidden&&!el('modPanel').hidden)drawMods()
+ }
  nextPort=port
  if(engine)drawEngine(engine)
  globalRev=rev||''
@@ -332,7 +337,52 @@ function worldPrefix(){
  const m=encodeWorld('M'),c=encodeWorld('C')
  return m||c||editing?.worldM||editing?.worldC?'world\n'+m+'\n'+c+'\n':''
 }
+function modsPrefix(){
+ const {M,C}=modSelection
+ if(!M.size&&!C.size&&!editing?.modsM?.length&&!editing?.modsC?.length)return ''
+ return 'modset\n'+[...M].join(',')+'\n'+[...C].join(',')+'\n'
+}
+el('modSync').onchange=()=>{
+ if(el('modSync').checked)modSelection.C=new Set(modSelection.M)
+ drawMods()
+}
+function drawMods(){
+ const rows=el('modRows'),sync=el('modSync').checked
+ const items=new Map(modLibrary.map(m=>[m.id,m]))
+ for(const id of [...modSelection.M,...modSelection.C])if(!items.has(id))items.set(id,{id,ready:false})
+ rows.replaceChildren()
+ if(!items.size)rows.textContent='还没有模组。请先前往模组库添加，返回运行概览后可继续编辑。'
+ for(const {id,name,ready} of items.values()){
+   const row=document.createElement('div'),title=document.createElement('span')
+   title.textContent=(name?name+' · ':'')+id+(ready?'':' · 文件缺失，请取消勾选')+(id==='3014076942'?' · 不能与 LuaJIT 同时启用':'')
+   row.append(title)
+   const boxes={}
+   for(const key of ['M','C']){
+     const label=document.createElement('label'),box=document.createElement('input')
+     boxes[key]=box
+     label.className='toggle'
+     box.type='checkbox'
+     box.checked=modSelection[key].has(id)
+     box.disabled=(sync&&key==='C')||(!ready&&!box.checked)
+     const text=key==='M'?'地面':'洞穴'
+     box.setAttribute('aria-label',text+' '+id)
+     box.onchange=()=>{
+       for(const side of sync?['M','C']:[key]){
+         if(box.checked)modSelection[side].add(id)
+         else modSelection[side].delete(id)
+         boxes[side].checked=box.checked
+         if(!ready)boxes[side].disabled=true
+       }
+     }
+     label.append(box,text)
+     row.append(label)
+   }
+   rows.append(row)
+ }
+}
 function initWorld(r){
+ modSelection={M:new Set(r?.modsM),C:new Set(r?.modsC)}
+ el('modSync').checked=modSelection.M.size===modSelection.C.size&&[...modSelection.M].every(id=>modSelection.C.has(id))
  world={M:decodeWorld(r?.worldM),C:decodeWorld(r?.worldC)}
  el('tabC').disabled=!el('caves').checked
  showTab('Room')
@@ -346,11 +396,13 @@ function addChoice(select,value,label){
 function showTab(next,category='rule'){
  tab=next
  kind=category
- for(const t of ['Room','M','C','Review'])el('tab'+t).className=tab===t?'current':''
+ for(const t of ['Room','M','C','Mods','Review'])el('tab'+t).className=tab===t?'current':''
  el('roomFields').hidden=tab!=='Room'
- el('worldPanel').hidden=tab==='Room'
+ el('modPanel').hidden=tab!=='Mods'
+ el('worldPanel').hidden=tab==='Room'||tab==='Mods'
  el('editor').scrollTop=0
  put('worldFeedback','')
+ if(tab==='Mods')return drawMods()
  if(tab==='Room')return
  const review=tab==='Review'
  put('presetTitle',review?'配置预览':worldTitle(tab)+(kind==='gen'?' · 世界生成预设':' · 世界设置预设'))
@@ -454,7 +506,7 @@ function renderWorld(){
  el('worldReset').disabled=!!editing?.['lock'+tab]&&kind==='gen'
  put('worldReset','恢复'+(kind==='gen'?'地图生成':'世界设置')+'预设')
 }
-for(const t of ['Room','M','C','Review'])el('tab'+t).onclick=()=>showTab(t)
+for(const t of ['Room','M','C','Mods','Review'])el('tab'+t).onclick=()=>showTab(t)
 el('caves').onchange=()=>{el('tabC').disabled=!el('caves').checked}
 el('roomName').oninvalid=()=>showTab('Room')
 el('generation').onclick=()=>showTab(tab,'gen')
@@ -593,17 +645,17 @@ el('roomForm').onsubmit=async e=>{
  const fields=[editing?.id||0,editing?.rev||'',el('roomName').value.trim(),el('roomDesc').value.trim(),el('roomMode').value,el('players').value,...['pvp','pause','caves'].map(k=>el(k).checked),pass?'set':editing?.locked?'clear':'keep',pass,mode==='global'?'global':mode==='later'?'clear':token?'set':'keep',token]
  saving=true
  ++roomSeq
- for(const id of ['saveRoom','roomFields','worldPanel','discard','close'])el(id).disabled=true
+ for(const id of ['saveRoom','roomFields','worldPanel','modPanel','discard','close'])el(id).disabled=true
  put('saveRoom','正在保存…')
  try{
    const engine=el('jitEnabled').checked?(el('jitFallback').checked?'jit\n':'strict\n'):''
-   const list=await roomsApi(worldPrefix()+'jitopts\n'+jitFields.map(id=>el(id).checked?'1':'0').join('')+'\n'+engine+(el('autoRestart').checked?'auto\n':'')+fields.join('\n'))
+   const list=await roomsApi(modsPrefix()+worldPrefix()+'jitopts\n'+jitFields.map(id=>el(id).checked?'1':'0').join('')+'\n'+engine+(el('autoRestart').checked?'auto\n':'')+fields.join('\n'))
    drawRooms(list)
    closeEditor()
  }catch(err){put('formError',err.message)}
  finally{
    saving=false
-   for(const id of ['saveRoom','roomFields','worldPanel','discard','close'])el(id).disabled=false
+   for(const id of ['saveRoom','roomFields','worldPanel','modPanel','discard','close'])el(id).disabled=false
    put('saveRoom','保存配置')
  }
 }

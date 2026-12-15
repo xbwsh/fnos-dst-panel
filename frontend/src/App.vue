@@ -2,7 +2,7 @@
 import {computed, watch,provide,ref,onMounted} from 'vue'
 import {useStorage,usePreferredDark,useIntervalFn,useDocumentVisibility} from '@vueuse/core'
 import {NConfigProvider,NButton,NSelect,darkTheme,type GlobalThemeOverrides} from 'naive-ui'
-import {ArrowUpRight,CodeXml,Activity,LayoutDashboard,PanelLeft,Package,RefreshCw} from '@lucide/vue'
+import {ArrowUpRight,CodeXml,Activity,LayoutDashboard,PanelLeft,Puzzle,Package,RefreshCw} from '@lucide/vue'
 import {usePanel} from './stores/panel'
 import {useRoute} from 'vue-router'
 import {controlsKey} from './management/context'
@@ -20,7 +20,7 @@ const themeOverrides:GlobalThemeOverrides={
   Dialog:{borderRadius:'var(--dst-radius-surface)'},
   Card:{borderRadius:'var(--dst-radius-surface)'}
 }
-const credit='v0.5.1 · 关东'
+const credit='v0.6.0 · 关东'
 const repository='https://github.com/xbwsh/fnos-dst-panel'
 const panel=usePanel()
 const route=useRoute()
@@ -75,6 +75,7 @@ watch(visibility,v=>{if(v==='visible')reload()})
     <nav id="panel-nav" aria-label="主导航">
       <RouterLink to="/" title="运行概览"><LayoutDashboard/> <span>运行概览</span></RouterLink>
       <RouterLink to="/performance" title="性能中心"><Activity/> <span>性能中心</span></RouterLink>
+      <RouterLink to="/mods" title="模组管理"><Puzzle/> <span>模组管理</span></RouterLink>
       <RouterLink to="/tools" title="安装与更新"><Package/> <span>安装与更新</span></RouterLink>
     </nav>
     <button class="nav-toggle" aria-controls="panel-nav" :aria-expanded="!collapsed" :title="collapsed?'展开导航':'收起导航'" @click="collapsed=!collapsed" :aria-label="collapsed?'展开导航':'收起导航'"><PanelLeft/> <span>收起导航</span></button>

@@ -1,6 +1,7 @@
 //! Only the daemon writes managed room templates. No world saves live in config/.
 use dst_dst::quote;
 mod bench;
+mod mods;
 mod runtime;
 mod world;
 use std::{
@@ -129,7 +130,7 @@ fn summary(root: &Path, id: u16) -> Result<Option<String>> {
         p.join("cluster_token.txt").is_file()
     };
     Ok(Some(format!(
-        r#"{{"id":{},"rev":{},"name":{},"desc":{},"mode":{},"players":{},"pvp":{},"pause":{},"caves":{},"locked":{},"token":{},"shared":{},"port":{},"auto":{},"jit":{},"fallback":{},"jitOptions":{},{},{}}}"#,
+        r#"{{"id":{},"rev":{},"name":{},"desc":{},"mode":{},"players":{},"pvp":{},"pause":{},"caves":{},"locked":{},"token":{},"shared":{},"port":{},"auto":{},"jit":{},"fallback":{},"jitOptions":{},{},{},{}}}"#,
         id,
         quote(&read(p.join(".revision"))?),
         quote(value("cluster_name")?),
@@ -147,6 +148,7 @@ fn summary(root: &Path, id: u16) -> Result<Option<String>> {
         p.join(".jit").is_file(),
         !p.join(".strict").is_file(),
         quote(&jit_options(&p)),
+        mods::summary(&p)?,
         runtime::overview(id),
         world::summary(root, id, &p)?
     )))
@@ -267,7 +269,7 @@ fn shard(dir: &Path, id: u16, cave: bool) -> Result<()> {
     let port = game_port(id) + u16::from(cave);
     let steam = 27016 + 2 * (port - 10999);
     write(path.join("server.ini"),&format!("[NETWORK]\nserver_port = {port}\n\n[SHARD]\nis_master = {}\nname = {name}\nid = {}\n\n[STEAM]\nmaster_server_port = {steam}\nauthentication_port = {}\n\n[ACCOUNT]\nencode_user_path = true\n",!cave,if cave{2}else{1},steam+1))?;
-    write(path.join("modoverrides.lua"), "return {}\n")?;
+
     Ok(())
 }
 // Relative links let one atomic rename rotate the token across all opted-in rooms.
@@ -349,6 +351,13 @@ fn jit_options(config: &Path) -> String {
         .unwrap_or_else(|| JIT_DEFAULTS.into())
 }
 fn save(root: &Path, body: &str) -> Result<()> {
+    let (selected, body) = if let Some(rest) = body.strip_prefix("modset\n") {
+        let (m, rest) = rest.split_once('\n').ok_or("缺少地面模组")?;
+        let (c, rest) = rest.split_once('\n').ok_or("缺少洞穴模组")?;
+        (Some((m, c)), rest)
+    } else {
+        (None, body)
+    };
     let (input, body) = if let Some(rest) = body.strip_prefix("world\n") {
         let (m, rest) = rest.split_once('\n').ok_or("缺少地面配置")?;
         let (c, rest) = rest.split_once('\n').ok_or("缺少洞穴配置")?;
@@ -490,6 +499,7 @@ fn save(root: &Path, body: &str) -> Result<()> {
     if caves {
         shard(&pending, id, true)?
     }
+    mods::save(root, &current, &pending, selected, caves, jit)?;
     world::save(root, id, &current, &pending, caves, input)?;
     let old = p.join(".old");
     if !create {
@@ -607,7 +617,9 @@ fn handle(root: &Path, body: Option<&str>) -> Result<String> {
                 quote(field(&ini, "cluster_password")?)
             ));
         }
-        if input == "benchmark" {
+        if let Some(op) = input.strip_prefix("workshop\n") {
+            mods::action(root, op)?;
+        } else if input == "benchmark" {
             bench::start(root.parent().ok_or(IO)?)?
         } else if let Some(op) = input.strip_prefix("engine\n") {
             crate::steam::jit::start(root.parent().ok_or(IO)?, op)?
@@ -630,14 +642,15 @@ fn handle(root: &Path, body: Option<&str>) -> Result<String> {
         }
     }
     Ok(format!(
-        r#"{{"protocol":1,"rooms":[{}],"nextPort":{},"globalRev":{},"benchmark":{},"engine":{}}}"#,
+        r#"{{"protocol":1,"rooms":[{}],"nextPort":{},"globalRev":{},"benchmark":{},"engine":{},"workshop":{}}}"#,
         rooms.join(","),
         next_slot(root)
             .map(game_port)
             .map_or_else(|| "null".into(), |p| p.to_string()),
         quote(&global_rev(root)?),
         bench::status(),
-        crate::steam::jit::info(root.parent().ok_or(IO)?)
+        crate::steam::jit::info(root.parent().ok_or(IO)?),
+        crate::steam::workshop::info(root.parent().ok_or(IO)?)
     ))
 }
 pub fn request(dir: &Path, body: Option<&str>) -> String {

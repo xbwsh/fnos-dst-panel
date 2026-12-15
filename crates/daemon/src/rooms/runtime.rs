@@ -168,7 +168,7 @@ fn link(src: &Path, dst: &Path) -> Result<()> {
 fn overrides(options: &str) -> String {
     let [jit, hide, incremental, frame, fork] =
         std::array::from_fn(|i| options.as_bytes()[i] == b'1');
-    format!("return {{ ['luajit'] = {{ enabled = true, configuration_options = {{ LuaVmType = 'jit', EnabledJIT = {jit}, DisableJITWhenServer = false, EnabledGenGC = false, HideGlobalJIT = {hide}, DisableForceFullGC = {incremental}, EnableFrameGC = {frame}, EnableForkSave = {fork} }} }} }}\n")
+    format!(" ['luajit'] = {{ enabled = true, configuration_options = {{ LuaVmType = 'jit', EnabledJIT = {jit}, DisableJITWhenServer = false, EnabledGenGC = false, HideGlobalJIT = {hide}, DisableForceFullGC = {incremental}, EnableFrameGC = {frame}, EnableForkSave = {fork} }} }} ")
 }
 fn runtime_dir(base: &Path, id: u16) -> PathBuf {
     room(&base.join("rooms"), id).join(".jit-runtime")
@@ -176,14 +176,14 @@ fn runtime_dir(base: &Path, id: u16) -> PathBuf {
 fn mod_link(cfg: &Path, dir: &Path, run: &Path, shard: &str, jit: bool) -> Result<()> {
     let src = cfg.join(shard).join("modoverrides.lua");
     let dst = dir.join(shard).join("modoverrides.lua");
-    let alt = run.join("modoverrides.lua");
+    let alt = run.join(shard).join("modoverrides.lua");
     let target = if jit { &alt } else { &src };
     if dst.is_symlink() {
         let old = disk(fs::read_link(&dst))?;
         if old == *target {
             return Ok(());
         }
-        if old != src && old != alt {
+        if old != src && old != alt && old != run.join("modoverrides.lua") {
             return Err("存档目录存在未知 Mod 配置链接");
         }
         disk(fs::remove_file(&dst))?;
@@ -258,15 +258,19 @@ fn stage_runtime(plan: &Plan, module: &Path) -> Result<PathBuf> {
     )?;
     disk(symlink(module.parent().ok_or(IO)?, run.join("mods")))?;
     let cfg = room(&plan.root.join("rooms"), plan.id).join("config");
-    write(
-        run.join("modoverrides.lua"),
-        &overrides(&super::jit_options(&cfg)),
-    )?;
+    let engine = overrides(&super::jit_options(&cfg));
     let dir = room(&plan.root.join("worlds"), plan.id);
     for shard in ["Master", "Caves"] {
         if shard == "Caves" && !plan.caves {
             continue;
         }
+        let ids = mods::list(&cfg, shard)?;
+        mods::check(&cfg, shard, &ids)?;
+        private_dir(&run.join(shard))?;
+        write(
+            run.join(shard).join("modoverrides.lua"),
+            &mods::lua(&ids, Some(&engine)),
+        )?;
         mod_link(&cfg, &dir, &run, shard, true)?;
     }
     Ok(run.join("bin64"))
@@ -302,14 +306,36 @@ fn isolated_mod_tree_and_early_failure() {
     write(bin.join("lib64/libsteam_api.so"), "steam").unwrap();
     let exe = "dontstarve_dedicated_server_nullrenderer_x64";
     write(bin.join(exe), "not executable").unwrap();
+    let item = base.join("workshop/123/steamapps/workshop");
+    let content = item.join("content/322330/123");
+    private_dir(&content).unwrap();
+    write(content.join("modinfo.lua"), "name='Demo'").unwrap();
+    write(
+        item.join("appworkshop_322330.acf"),
+        r#""WorkshopItemsInstalled" { "123" { "manifest" "77" } }"#,
+    )
+    .unwrap();
     handle(
         &root,
         Some(
-            "jitopts\n10100\njit\n0\n\nTest\n\nsurvival\n6\nfalse\ntrue\ntrue\nkeep\n\nset\ntoken",
+            "modset\n123\n\njitopts\n10100\njit\n0\n\nTest\n\nsurvival\n6\nfalse\ntrue\ntrue\nkeep\n\nset\ntoken",
         ),
     )
     .unwrap();
+    assert!(handle(&root, Some("workshop\nremove\n123")).is_err());
     let mut plan = prepare(&root, 1).unwrap();
+    let ugc = room(&root, 1).join(".ugc");
+    assert!(ugc
+        .join("Master/steamapps/workshop/content/322330/123/modinfo.lua")
+        .is_file());
+    assert!(!ugc.join("Caves").exists());
+    let ids = |name: &str| {
+        if name == "Master" {
+            vec!["123".to_owned()]
+        } else {
+            vec![]
+        }
+    };
     plan.bin = stage_runtime(&plan, &module).unwrap();
     plan.module = Some(module);
     assert!(!plan.bin.join(exe).is_symlink());
@@ -333,7 +359,7 @@ fn isolated_mod_tree_and_early_failure() {
     for name in ["Master", "Caves"] {
         assert_eq!(
             fs::read_to_string(dir.join(name).join("modoverrides.lua")).unwrap(),
-            overrides("10100")
+            mods::lua(&ids(name), Some(&overrides("10100")))
         );
     }
     let state = Session::default();
@@ -350,7 +376,7 @@ fn isolated_mod_tree_and_early_failure() {
     for name in ["Master", "Caves"] {
         assert_eq!(
             fs::read_to_string(dir.join(name).join("modoverrides.lua")).unwrap(),
-            "return {}\n"
+            mods::lua(&ids(name), None)
         );
     }
     assert_eq!(fs::read_to_string(bin.join(exe)).unwrap(), "not executable");
@@ -386,6 +412,8 @@ fn prepare(root: &Path, id: u16) -> Result<Plan> {
     for file in ["cluster.ini", "cluster_token.txt"] {
         link(&cfg.join(file), &dir.join(file))?
     }
+    let ugc = room(root, id).join(".ugc");
+    private_dir(&ugc)?;
     let mut ports = vec![10887 + id];
     for name in ["Master", "Caves"] {
         if name == "Caves" && !caves {
@@ -393,6 +421,11 @@ fn prepare(root: &Path, id: u16) -> Result<Plan> {
         }
         let shard = dir.join(name);
         private_dir(&shard)?;
+        let ids = mods::list(&cfg, name)?;
+        if !ids.is_empty() {
+            mods::check(&cfg, name, &ids)?
+        }
+        crate::steam::workshop::stage(base, &ugc.join(name), &ids)?;
         mod_link(&cfg, &dir, &runtime_dir(base, id), name, false)?;
         for file in ["server.ini", "worldgenoverride.lua"] {
             if name == "Master"
@@ -456,6 +489,14 @@ fn launch(plan: &Plan, s: &Session, name: &'static str) -> io::Result<Child> {
         .stdin(Stdio::piped())
         .stdout(w.try_clone()?)
         .stderr(w);
+    let ugc = room(&plan.root.join("rooms"), plan.id)
+        .join(".ugc")
+        .join(name);
+    if ugc.is_dir() {
+        cmd.arg("-ugc_directory")
+            .arg(ugc)
+            .arg("-skip_update_server_mods");
+    }
     if let Some(module) = &plan.module {
         let run = bin.parent().unwrap();
         // v3.4.3 Linux exports its own constructor. Load the pinned real module
@@ -464,7 +505,10 @@ fn launch(plan: &Plan, s: &Session, name: &'static str) -> io::Result<Child> {
             .env("DS_LUAJIT_PLUGIN_DIR", module.join("plugins"))
             .env("DS_LUAJIT_INJECTOR", module.join("libInjector.so"))
             .env("DS_LUAJIT_MODS_ROOT", run.join("mods"))
-            .env("DS_LUAJIT_MODOVERRIDES_PATH", run.join("modoverrides.lua"));
+            .env(
+                "DS_LUAJIT_MODOVERRIDES_PATH",
+                run.join(name).join("modoverrides.lua"),
+            );
     }
     // Linux PR_SET_PDEATHSIG. The owning worker stays alive until it has reaped the process.
     let parent = std::process::id();

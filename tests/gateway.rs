@@ -435,6 +435,53 @@ fn main() {
         // Disposable Linux VM only. Stand in for the existing fake Steam depot.
         let base = PathBuf::from(env::var_os("TRIM_PKGVAR").unwrap());
         let exe = base.join("installs/vanilla/bin64/dontstarve_dedicated_server_nullrenderer_x64");
+        let script = base.join("steamcmd/steamcmd.sh");
+        let backup = std::fs::read(&script).unwrap();
+        std::fs::write(&script,r#"#!/bin/sh
+set -e
+test "$1" = +force_install_dir
+test "$5" = +workshop_download_item
+test "$6" = 322330
+if test "$7" = 456; then sleep 30; exit 1; fi
+w="$2/steamapps/workshop"
+mkdir -p "$w/content/322330/$7"
+echo 'name = "Workshop Test"' > "$w/content/322330/$7/modinfo.lua"
+echo '"AppWorkshop" { "appid" "322330" "WorkshopItemsInstalled" { "123" { "manifest" "123" "size" "321" } } }' > "$w/appworkshop_322330.acf"
+echo "Success. Downloaded item $7 to mock"
+"#).unwrap();
+        let wait_mod = |stage: &str| {
+            for _ in 0..100 {
+                let data = request(rooms, admin, 200);
+                if data.contains(&format!("\"stage\":\"{stage}\"")) {
+                    return data;
+                }
+                assert!(!data.contains("\"stage\":\"failed\""), "{data}");
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
+            panic!("workshop timeout: {stage}")
+        };
+        store("workshop\nadd\n../bad", 409);
+        let active = store("workshop\nadd\n456", 200);
+        let task = active
+            .split_once("\"id\":\"workshop-")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        request(
+            "POST /app/dstpanel/api/task/cancel",
+            &format!("{auth}X-DST-Task: workshop-{task}\r\n"),
+            202,
+        );
+        wait_mod("cancelled");
+        assert!(!base.join("workshop/456").exists());
+        store("workshop\nadd\n123", 200);
+        assert!(wait_mod("done").contains("\"name\":\"Workshop Test\""));
+        store("workshop\nadd\n123", 409);
+        store("workshop\nremove\n123", 200);
+        std::fs::write(&script, backup).unwrap();
+        println!("WORKSHOP_OK");
         let fixture = std::path::Path::new("/jit-fixture.zip");
         let engine = |op: &str| {
             store(&format!("engine\n{op}"), 200);

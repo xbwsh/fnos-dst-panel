@@ -4,6 +4,7 @@ mod download;
 pub mod game;
 pub mod jit;
 pub mod updates;
+pub mod workshop;
 use dst_dst::{binary, loader, quote};
 use dst_protocol::route::Route;
 pub mod task;

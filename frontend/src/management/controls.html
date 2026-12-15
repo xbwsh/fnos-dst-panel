@@ -101,7 +101,12 @@ GitHub
 <section id="editor" hidden aria-labelledby="roomTitle">
 <form id="roomForm" autocomplete="off">
 <div class="row"><h2 id="roomTitle">新建房间</h2><button id="close" type="button" class="sub" aria-label="关闭"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 5l14 14M19 5 5 19"/></svg></button></div>
-<div class="worldTabs"><button type="button" id="tabRoom">房间设置</button><button type="button" id="tabM">地面世界</button><button type="button" id="tabC">洞穴世界</button><button type="button" id="tabReview">配置预览</button></div>
+<div class="worldTabs"><button type="button" id="tabRoom">房间设置</button><button type="button" id="tabM">地面世界</button><button type="button" id="tabC">洞穴世界</button><button type="button" id="tabMods">模组设置</button><button type="button" id="tabReview">配置预览</button></div>
+<fieldset id="modPanel" hidden>
+<div class="row"><label class="toggle"><input id="modSync" type="checkbox">地面与洞穴同步</label><a href="#/mods">管理模组库 →</a></div>
+<small>同步时以地面选择为准。关闭洞穴会保留选择，重新开启后生效。模组使用默认参数，下次启动时加载。</small>
+<div id="modRows"></div>
+</fieldset>
 <fieldset id="worldPanel" hidden>
 <section class="presetSide">
 <strong id="presetTitle">世界预设</strong>
