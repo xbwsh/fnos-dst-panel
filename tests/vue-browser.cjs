@@ -182,7 +182,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.4.1.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.4.2.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -252,7 +252,18 @@ async function test(browser){
  assert.equal(posts.length,0)
  await click('安装与更新')
  await page.locator('#steamRefresh').waitFor()
- await page.locator('#jitPanel .jitCredit a').waitFor()
+ const upstream=page.locator('#jitPanel .jitCredit a')
+ await upstream.waitFor()
+ assert.equal((await upstream.innerText()).trim(),'GitHub')
+ assert.match(await page.locator('#jitPanel .jitCredit').innerText(),/DontStarveLuaJIT2 · 作者 fesil/)
+ assert.equal(await upstream.getAttribute('target'),'_blank')
+ await radius('#jitPanel .jitCredit a','8px')
+ for(const [width,height] of [[390,720],[1180,820]]){
+   await page.setViewportSize({width,height})
+   const card=page.locator('#jitPanel')
+   assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.4.2-'+width+'.png'})
+ }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
 

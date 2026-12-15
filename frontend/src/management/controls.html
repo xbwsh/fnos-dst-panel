@@ -66,9 +66,20 @@
 <button id="jitInstall" disabled>在线安装</button><button class="sub" id="jitRefresh" disabled>检查更新</button><button class="cancel" id="jitCancel" hidden>取消任务</button>
 </div>
 </div>
-<div class="componentMeta"><span id="jitStamp"></span><label class="toggle"><input type="checkbox" id="jitAuto" disabled>自动更新正式版</label></div>
-<div class="jitCredit">LuaJIT 加速采用 fesil 开发的 DontStarveLuaJIT2。<a href="https://github.com/fesily/DontStarveLuaJIT2" target="_blank" rel="noopener noreferrer">https://github.com/fesily/DontStarveLuaJIT2</a></div>
-<div class="jitWarning" role="note"><strong>本面板不支持「璇儿」模组与 LuaJIT 同时启用。</strong>使用「璇儿」时，请关闭房间的 LuaJIT 优化，改用原版 Lua。</div>
+<div class="componentMeta"><span id="jitStamp"></span><label class="toggle"><input type="checkbox" id="jitAuto" disabled>自动更新正式版</label>
+<div class="jitCredit">
+<span><b>DontStarveLuaJIT2</b> · 作者 fesil</span>
+<a href="https://github.com/fesily/DontStarveLuaJIT2" target="_blank" rel="noopener noreferrer" aria-label="在 GitHub 查看 DontStarveLuaJIT2 源码" title="fesily/DontStarveLuaJIT2">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 7-5 5 5 5M18 7l5 5-5 5M15 4 9 20"/></svg>
+GitHub
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg>
+</a>
+</div>
+</div>
+<div class="jitWarning" role="note">
+<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 1.5 21h21ZM12 9v5M12 17v.1"/></svg>
+<span><b>本面板不支持「璇儿」模组与 LuaJIT 同时启用。</b>使用该模组时，请在房间设置中关闭 LuaJIT 优化。</span>
+</div>
 <progress id="jitProgress" hidden aria-label="引擎下载进度"></progress>
 <p id="jitMsg" role="status"></p>
 
