@@ -1,12 +1,9 @@
 //! Workshop queries and per-host routing. SteamCMD and global NAS settings are untouched.
 use super::*;
+use crate::network::{self, Policy, Pool};
 use json::{object, JsonValue as J};
-use std::{
-    io::Write,
-    net::{IpAddr, TcpStream, ToSocketAddrs},
-    os::unix::fs::OpenOptionsExt,
-    sync::Mutex,
-};
+use reqwest::blocking::Client;
+use std::{io::Write, net::IpAddr, os::unix::fs::OpenOptionsExt, sync::Mutex};
 type R<T> = Result<T, &'static str>;
 const INVALID: &str = "Steam 暂未返回可识别的工坊数据，请稍后重试";
 const COMMUNITY: &str = "steamcommunity.com";
@@ -16,6 +13,7 @@ const LIMIT: usize = 4194304;
 struct Settings {
     key: String,
     proxy: String,
+    policy: Policy,
 }
 fn proxy_ok(s: &str) -> bool {
     if s.is_empty() {
@@ -52,8 +50,20 @@ impl Settings {
         }
         let raw = fs::read_to_string(path).map_err(|_| "无法读取网络配置")?;
         let mut cfg = Self::default();
-        cfg.apply(&raw)?;
+        cfg.configure(&raw)?;
         Ok(cfg)
+    }
+    fn configure(&mut self, raw: &str) -> R<()> {
+        let mut fields = raw.splitn(3, '\n');
+        let proxy = fields.next().unwrap_or_default();
+        let key = fields.next().ok_or("网络配置不完整")?;
+        if let Some(extra) = fields.next() {
+            self.policy = Policy::parse(extra)?
+        }
+        self.apply(&format!("{proxy}\n{key}"))
+    }
+    fn view(&self) -> J {
+        object! {proxy:self.proxy.clone(),hasKey:!self.key.is_empty(),enabled:self.policy.enabled,dns:self.policy.dns.clone(),interval:self.policy.interval,failover:self.policy.failover}
     }
     fn apply(&mut self, text: &str) -> R<()> {
         let (proxy, key) = text.split_once('\n').ok_or("网络配置不完整")?;
@@ -82,7 +92,7 @@ impl Settings {
             .create_new(true)
             .mode(0o600)
             .open(&tmp)?;
-        write!(f, "{}\n{}", self.proxy, self.key)?;
+        write!(f, "{}\n{}\n{}", self.proxy, self.key, self.policy.encode())?;
         f.sync_all()?;
         fs::rename(tmp, root.join(".workshop-network"))
     }
@@ -99,7 +109,7 @@ struct Cached {
     at: Instant,
 }
 static CACHE: Mutex<Vec<Cached>> = Mutex::new(Vec::new());
-static ROUTES: Mutex<Vec<(&'static str, IpAddr, Instant)>> = Mutex::new(Vec::new());
+
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 use std::sync::atomic::Ordering;
 pub fn request(root: &Path, input: &str) -> R<String> {
@@ -119,13 +129,32 @@ pub fn request(root: &Path, input: &str) -> R<String> {
     if input == "settings" {
         return Ok(cfg.status());
     }
-    if let Some(text) = input.strip_prefix("save\n") {
-        cfg.apply(text)?;
+    if input == "network" {
+        return Ok(snapshot(&cfg));
+    }
+    if input == "diagnose" {
+        check_all(cfg.clone(), GENERATION.load(Ordering::SeqCst))?;
+        return Ok(snapshot(&cfg));
+    }
+    if let Some(text) = input
+        .strip_prefix("save\n")
+        .or_else(|| input.strip_prefix("configure\n"))
+    {
+        cfg.configure(text)?;
         cfg.save(root).map_err(|_| "无法保存网络配置")?;
-        GENERATION.fetch_add(1, Ordering::SeqCst);
+        let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         CACHE.lock().unwrap().clear();
-        ROUTES.lock().unwrap().clear();
-        return Ok(cfg.status());
+        WEB_POOL.reset(generation);
+        API_POOL.reset(generation);
+        *HEALTH.lock().unwrap() = Health {
+            last: Some(Instant::now()),
+            ..Default::default()
+        };
+        return Ok(if input.starts_with("save\n") {
+            cfg.status()
+        } else {
+            snapshot(&cfg)
+        });
     }
     if all.iter().filter(|q| q.result.is_none()).count() >= 4 {
         return Err("查询繁忙，请稍后重试");
@@ -139,12 +168,11 @@ pub fn request(root: &Path, input: &str) -> R<String> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos() as u64;
-    let root = root.to_owned();
     let query = input.to_owned();
     let generation = GENERATION.load(Ordering::SeqCst);
     thread::Builder::new()
         .spawn(move || {
-            let data = lookup(&root, &query, &cfg, generation)
+            let data = lookup(&query, &cfg, generation)
                 .unwrap_or_else(|e| object! {protocol:1,error:e}.dump());
             if let Some(q) = QUERIES.lock().unwrap().iter_mut().find(|q| q.id == id) {
                 q.result = Some(data)
@@ -180,7 +208,7 @@ impl Kind {
         }
     }
 }
-fn lookup(root: &Path, input: &str, cfg: &Settings, generation: u64) -> Result<String, String> {
+fn lookup(input: &str, cfg: &Settings, generation: u64) -> Result<String, String> {
     let probe = match input {
         "test-web" => Some(Kind::Browse),
         "test-details" => Some(Kind::Details),
@@ -233,10 +261,10 @@ fn lookup(root: &Path, input: &str, cfg: &Settings, generation: u64) -> Result<S
             return Ok(mark_cache(data, *age, ""));
         }
     }
-    let mut data = fetch(root, kind, query, cfg, probe.is_some(), generation);
+    let mut data = fetch(kind, query, cfg, probe.is_some(), generation);
     if kind == Kind::Search && probe.is_none() {
         if let Err(first) = data {
-            data = fetch(root, Kind::Browse, query, cfg, false, generation)
+            data = fetch(Kind::Browse, query, cfg, false, generation)
                 .map(|mut v| {
                     v["notice"] = format!("{first}，已切换至公开工坊").into();
                     v
@@ -277,210 +305,307 @@ fn mark_cache(text: &str, age: u64, reason: &str) -> String {
     }
     data.dump()
 }
-// Race TCP handshakes only for addresses returned by the NAS resolver. Only a
-// verified HTTPS response with a usable payload can populate the preferred route.
-fn fastest(host: &'static str, exclude: Option<IpAddr>) -> Option<IpAddr> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    thread::Builder::new()
-        .spawn(move || {
-            if let Ok(addrs) = (host, 443).to_socket_addrs() {
-                for addr in addrs.filter(|a| Some(a.ip()) != exclude).take(4) {
-                    let tx = tx.clone();
-                    let _ = thread::Builder::new().spawn(move || {
-                        if TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_ok() {
-                            let _ = tx.send(addr.ip());
-                        }
-                    });
-                }
-            }
-        })
-        .ok()?;
-    rx.recv_timeout(Duration::from_secs(3)).ok()
+static WEB_POOL: Pool = Pool::new(COMMUNITY);
+static API_POOL: Pool = Pool::new(API);
+impl Kind {
+    fn pool(self) -> &'static Pool {
+        if self == Self::Browse {
+            &WEB_POOL
+        } else {
+            &API_POOL
+        }
+    }
 }
-fn failure(code: i32, http: u16) -> (String, bool) {
-    let msg = match code {
-        5 => "无法解析代理地址",
-        6 => "DNS 域名解析失败",
-        7 => "无法建立连接，请检查出口或代理端口",
-        28 => "连接或响应超时",
-        35 => "TLS 握手失败",
-        51 | 60 | 77 => "证书校验失败，请检查 NAS 时间和证书信任链",
-        63 => "响应超过 4 MiB 限制",
-        97 => "代理协商失败，请检查代理协议",
-        _ if http >= 300 => {
-            return (
-                format!(
-                    "HTTP {http} · {}",
-                    match http {
-                        401 | 403 => "访问被拒绝，请检查授权或访问限制",
-                        429 => "请求过于频繁，请稍后重试",
-                        500..=599 => "上游服务异常",
-                        _ => "未取得有效响应",
-                    }
-                ),
-                matches!(http, 500 | 502 | 503 | 504),
-            )
+fn build_request(
+    client: &Client,
+    kind: Kind,
+    query: &str,
+    cfg: &Settings,
+) -> reqwest::blocking::RequestBuilder {
+    if kind == Kind::Details {
+        let ids: Vec<_> = query[6..].split(',').collect();
+        let mut form = vec![("itemcount".to_string(), ids.len().to_string())];
+        for (index, id) in ids.iter().enumerate() {
+            form.push((format!("publishedfileids[{index}]"), id.to_string()))
         }
-        _ => {
-            return (
-                format!("请求失败（curl {code}）"),
-                matches!(code, 18 | 52 | 55 | 56),
-            )
-        }
+        return client
+            .post("https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/")
+            .form(&form);
+    }
+    let mut fields = query.split('\n');
+    let sort = fields.next().unwrap_or("trend");
+    let page = fields.next().unwrap_or("1");
+    let term = fields.next().unwrap_or("");
+    if kind == Kind::Search {
+        let rank = match sort {
+            "mostrecent" => "1",
+            "lastupdated" => "21",
+            _ => "3",
+        };
+        client
+            .get("https://api.steampowered.com/IPublishedFileService/QueryFiles/v1/")
+            .query(&[
+                ("appid", "322330"),
+                ("query_type", rank),
+                ("days", "7"),
+                ("page", page),
+                ("numperpage", "30"),
+                ("language", "6"),
+                ("return_tags", "true"),
+                ("return_short_description", "true"),
+                ("key", cfg.key.as_str()),
+                ("search_text", term),
+            ])
+    } else {
+        client
+            .get("https://steamcommunity.com/workshop/browse/")
+            .query(&[
+                ("appid", "322330"),
+                ("l", "schinese"),
+                ("browsesort", sort),
+                ("p", page),
+                ("searchtext", term),
+            ])
+    }
+}
+struct Failure {
+    message: String,
+    retry: bool,
+    penalize: bool,
+}
+fn fail(msg: &str) -> Failure {
+    Failure {
+        message: msg.to_string(),
+        retry: true,
+        penalize: true,
+    }
+}
+fn status_error(http: u16) -> Failure {
+    let reason = match http {
+        401 | 403 => "访问被拒绝，请检查授权或访问限制",
+        429 => "请求过于频繁，请稍后重试",
+        500..=599 => "上游服务异常",
+        _ => "未取得有效响应",
     };
-    (msg.into(), matches!(code, 5 | 6 | 7 | 28 | 35))
+    Failure {
+        message: format!("HTTP {http} · {reason}"),
+        retry: matches!(http, 500 | 502 | 503 | 504),
+        penalize: false,
+    }
+}
+fn execute(kind: Kind, query: &str, cfg: &Settings, node: Option<IpAddr>) -> Result<J, Failure> {
+    let client = network::client(kind.host(), node, &cfg.proxy, 14).map_err(fail)?;
+    let response = build_request(&client, kind, query, cfg)
+        .send()
+        .map_err(|e| fail(network::classify(e)))?;
+    if response.status().as_u16() != 200 {
+        return Err(status_error(response.status().as_u16()));
+    }
+    let mut bytes = Vec::new();
+    response
+        .take(LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| fail("接收响应失败或超时"))?;
+    if bytes.len() > LIMIT {
+        return Err(Failure {
+            message: "响应超过 4 MiB 限制".into(),
+            retry: false,
+            penalize: false,
+        });
+    }
+    std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|text| parse(text, kind).ok())
+        .ok_or_else(|| fail("已连接，但返回内容无法识别"))
 }
 fn fetch(
-    root: &Path,
     kind: Kind,
     query: &str,
     cfg: &Settings,
     probe: bool,
     generation: u64,
 ) -> Result<J, String> {
-    let host = kind.host();
-    let direct = cfg.proxy.is_empty();
     let label = kind.label();
-    let start = Instant::now();
-    let mut node = if !direct {
-        None
-    } else if probe {
-        fastest(host, None)
+    let optimized = cfg.proxy.is_empty() && cfg.policy.enabled;
+    let route = if !cfg.proxy.is_empty() {
+        "指定代理"
+    } else if optimized {
+        "优选直连"
     } else {
-        ROUTES
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(h, _, t)| *h == host && t.elapsed().as_secs() < 600)
-            .map(|(_, ip, _)| *ip)
+        "系统直连"
     };
-    let mut retry = false;
-    loop {
-        let mut cmd = command("curl", root);
-        cmd.args([
-            "--disable",
-            "-fsS",
-            "--proto",
-            "=https",
-            "--max-filesize",
-            "4194304",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            "24",
-            "--write-out",
-            "\n%{http_code}",
-            "--user-agent",
-            "dstpanel/0.7",
-        ]);
-        let route = if !direct {
-            cmd.args(["--proxy", &cfg.proxy]);
-            "指定代理"
-        } else if let Some(ip) = node {
-            let addr = match ip {
-                IpAddr::V4(v) => v.to_string(),
-                IpAddr::V6(v) => format!("[{v}]"),
-            };
-            cmd.args(["--resolve", &format!("{host}:443:{addr}")]);
-            "优选直连"
-        } else if retry {
-            cmd.arg("-4");
-            "IPv4 直连"
-        } else {
-            "自动直连"
-        };
-        if kind == Kind::Details {
-            let ids: Vec<_> = query[6..].split(',').collect();
-            cmd.args(["-d", &format!("itemcount={}", ids.len())]);
-            for (n, id) in ids.iter().enumerate() {
-                cmd.args(["-d", &format!("publishedfileids%5B{n}%5D={id}")]);
-            }
-            cmd.arg("https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/");
-        } else {
-            let mut parts = query.split('\n');
-            let (sort, page, term) = (
-                parts.next().unwrap(),
-                parts.next().unwrap(),
-                parts.next().unwrap(),
-            );
-            cmd.arg("-G");
-            if kind == Kind::Search {
-                let rank = match sort {
-                    "mostrecent" => 1,
-                    "lastupdated" => 21,
-                    _ => 3,
-                };
-                cmd.stdin(Stdio::piped()).args(["--data-urlencode","key@-","--data-urlencode",&format!("search_text={term}"),&format!("https://{API}/IPublishedFileService/QueryFiles/v1/?appid=322330&query_type={rank}&days=7&page={page}&numperpage=30&language=6&return_tags=true&return_short_description=true")]);
-            } else {
-                cmd.args(["--data-urlencode",&format!("searchtext={term}"),&format!("https://{COMMUNITY}/workshop/browse/?appid=322330&l=schinese&browsesort={sort}&p={page}")]);
-            }
+    let mut targets = if optimized {
+        kind.pool()
+            .ranked(&cfg.policy.dns, generation, probe)
+            .map_err(|msg| format!("{label} · {msg}"))?
+            .into_iter()
+            .map(Some)
+            .collect::<Vec<_>>()
+    } else {
+        vec![None]
+    };
+    if targets.len() == 1 {
+        targets.push(targets[0])
+    }
+    let limit = if cfg.policy.failover { 3 } else { 1 };
+    let mut last = String::new();
+    for (n, ip) in targets.into_iter().take(limit).enumerate() {
+        if n > 0 {
+            thread::sleep(Duration::from_millis(350))
         }
-        let mut child = cmd
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| "无法启动 curl，请检查 NAS 运行环境")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(cfg.key.as_bytes());
+        if generation != GENERATION.load(Ordering::SeqCst) || dst_protocol::stopping() {
+            return Err("设置或运行状态已变更".into());
         }
-        let out = child
-            .wait_with_output()
-            .map_err(|_| "无法读取 curl 返回数据")?;
-        let pos = out
-            .stdout
-            .iter()
-            .rposition(|b| *b == b'\n')
-            .ok_or_else(|| {
-                format!(
-                    "{label} · {}",
-                    failure(out.status.code().unwrap_or(-1), 0).0
-                )
-            })?;
-        let (body, status) = (&out.stdout[..pos], &out.stdout[pos + 1..]);
-        let http = std::str::from_utf8(status)
-            .ok()
-            .and_then(|s| s.parse::<u16>().ok())
-            .unwrap_or(0);
-        if out.status.success() && http == 200 && body.len() <= LIMIT {
-            let mut data = std::str::from_utf8(body)
-                .ok()
-                .and_then(|text| parse(text, kind).ok())
-                .ok_or_else(|| format!("{label} · 已连接，但返回内容无法识别"))?;
-            if let Some(ip) = node {
-                let mut routes = ROUTES.lock().unwrap();
-                if generation == GENERATION.load(Ordering::SeqCst) {
-                    routes.retain(|(h, _, _)| *h != host);
-                    routes.push((host, ip, Instant::now()))
+        let start = Instant::now();
+        let result = execute(kind, query, cfg, ip);
+        let elapsed = start.elapsed().as_millis() as u64;
+        match result {
+            Ok(mut data) => {
+                if let Some(ip) = ip {
+                    kind.pool().report(generation, ip, Some(elapsed))
+                }
+                data["source"] = label.into();
+                data["route"] = ip
+                    .map(|v| format!("{route} · {v}"))
+                    .unwrap_or_else(|| route.into())
+                    .into();
+                data["ms"] = elapsed.into();
+                data["retried"] = (n > 0).into();
+                return Ok(data);
+            }
+            Err(e) => {
+                last = format!(
+                    "{label} · {route} · {}{}",
+                    e.message,
+                    if n > 0 { "（已重试）" } else { "" }
+                );
+                if let Some(ip) = ip.filter(|_| e.penalize) {
+                    kind.pool().report(generation, ip, None)
+                }
+                if !e.retry {
+                    break;
                 }
             }
-            data["source"] = label.into();
-            data["route"] = route.into();
-            data["ms"] = (start.elapsed().as_millis() as u64).into();
-            data["retried"] = retry.into();
-            return Ok(data);
         }
-        let (reason, transient) = failure(out.status.code().unwrap_or(-1), http);
-        if !transient || retry || dst_protocol::stopping() {
-            return Err(format!(
-                "{label} · {route} · {reason}{}",
-                if retry { "（已重试）" } else { "" }
-            ));
-        }
-        if direct {
-            ROUTES.lock().unwrap().retain(|(h, _, _)| *h != host);
-            node = fastest(host, node)
-        }
-        thread::sleep(Duration::from_millis(450));
-        retry = true
     }
+    Err(last)
 }
+
+#[derive(Default)]
+struct Health {
+    running: bool,
+    last: Option<Instant>,
+    results: Vec<(Kind, J)>,
+}
+static HEALTH: Mutex<Health> = Mutex::new(Health {
+    running: false,
+    last: None,
+    results: Vec::new(),
+});
+fn services(cfg: &Settings) -> Vec<Kind> {
+    let mut kinds = vec![Kind::Browse, Kind::Details];
+    if !cfg.key.is_empty() {
+        kinds.push(Kind::Search)
+    }
+    kinds
+}
+fn snapshot(cfg: &Settings) -> String {
+    let health = HEALTH.lock().unwrap();
+    let mut rows = J::new_array();
+    for kind in services(cfg) {
+        let mut row = health
+            .results
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| object! {at:0});
+        row["host"] = kind.host().into();
+        row["label"] = kind.label().into();
+        row["nodes"] = kind.pool().status();
+        let _ = rows.push(row);
+    }
+    object! {protocol:1,config:cfg.view(),running:health.running,services:rows}.dump()
+}
+fn check_all(cfg: Settings, generation: u64) -> R<()> {
+    let mut health = HEALTH.lock().unwrap();
+    if generation != GENERATION.load(Ordering::SeqCst) || health.running {
+        return Ok(());
+    }
+    health.running = true;
+    if thread::Builder::new()
+        .name("steam-health".into())
+        .spawn(move || {
+            for kind in services(&cfg) {
+                if dst_protocol::stopping() || generation != GENERATION.load(Ordering::SeqCst) {
+                    break;
+                }
+                let query = if kind == Kind::Details {
+                    "check\n3014076942"
+                } else {
+                    "trend\n1\n"
+                };
+                let mut result = match fetch(kind, query, &cfg, kind != Kind::Search, generation) {
+                    Ok(v) => object! {ms:v["ms"].clone(),route:v["route"].clone(),error:""},
+                    Err(e) => object! {error:e},
+                };
+                result["at"] = now().into();
+                let mut h = HEALTH.lock().unwrap();
+                if generation != GENERATION.load(Ordering::SeqCst) {
+                    return;
+                }
+                h.results.retain(|(k, _)| *k != kind);
+                h.results.push((kind, result));
+            }
+            let mut h = HEALTH.lock().unwrap();
+            if generation == GENERATION.load(Ordering::SeqCst) {
+                h.running = false;
+                h.last = Some(Instant::now())
+            }
+        })
+        .is_err()
+    {
+        health.running = false;
+        return Err("检测线程启动失败");
+    }
+    Ok(())
+}
+pub fn schedule(root: PathBuf) {
+    let _ = thread::Builder::new()
+        .name("network-timer".into())
+        .spawn(move || {
+            let boot = Instant::now();
+            loop {
+                thread::sleep(Duration::from_secs(30));
+                if dst_protocol::stopping() {
+                    break;
+                }
+                let generation = GENERATION.load(Ordering::SeqCst);
+                let Ok(cfg) = Settings::load(&root) else {
+                    continue;
+                };
+                let interval = cfg.policy.interval;
+                if interval != 0
+                    && HEALTH
+                        .lock()
+                        .unwrap()
+                        .last
+                        .unwrap_or(boot)
+                        .elapsed()
+                        .as_secs()
+                        >= interval * 60
+                {
+                    let _ = check_all(cfg, generation);
+                }
+            }
+        });
+}
+
 #[test]
-fn network_inputs() {
+fn network_requests() {
     let mut cfg = Settings::default();
-    assert!(cfg.apply("http://127.0.0.1:8080\nkeep").is_ok());
-    assert!(cfg
-        .apply("socks5h://proxy.lan:1080\n0123456789abcdef0123456789abcdef")
-        .is_ok());
+    cfg.apply("http://127.0.0.1:8080\nkeep").unwrap();
+    cfg.apply("socks5h://proxy.lan:1080\n0123456789abcdef0123456789abcdef")
+        .unwrap();
     assert!(!cfg.status().contains("0123456"));
     for s in [
         "http://a@b:80",
@@ -490,10 +615,27 @@ fn network_inputs() {
     ] {
         assert!(!proxy_ok(s))
     }
-    assert!(failure(28, 0).1);
-    assert!(!failure(60, 0).1);
-    assert!(failure(22, 503).1);
-    assert!(!failure(22, 429).1);
+    assert!(status_error(503).retry);
+    assert!(!status_error(429).retry);
+    let client = network::client(API, None, "", 3).unwrap();
+    for kind in [Kind::Search, Kind::Browse] {
+        let req = build_request(&client, kind, "trend\n1\n中文 & #", &cfg)
+            .build()
+            .unwrap();
+        assert_eq!(req.url().host_str(), Some(kind.host()));
+        assert!(req.url().query_pairs().any(|(_, v)| v == "中文 & #"));
+        assert_eq!(
+            req.url().query_pairs().any(|(k, _)| k == "key"),
+            kind == Kind::Search
+        );
+    }
+    let req = build_request(&client, Kind::Details, "check\n123,456", &cfg)
+        .build()
+        .unwrap();
+    assert_eq!(
+        req.body().unwrap().as_bytes().unwrap(),
+        b"itemcount=2&publishedfileids%5B0%5D=123&publishedfileids%5B1%5D=456"
+    );
     let data=parse(r#"{"response":{"total":45,"publishedfiledetails":[{"consumer_appid":322330,"publishedfileid":"123","title":"Test"}]}}"#,Kind::Search).unwrap();
     assert_eq!(data["pages"], 2);
     assert_eq!(data["rows"][0]["name"], "Test");

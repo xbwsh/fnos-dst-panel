@@ -436,40 +436,40 @@ fn main() {
         let base = PathBuf::from(env::var_os("TRIM_PKGVAR").unwrap());
         let exe = base.join("installs/vanilla/bin64/dontstarve_dedicated_server_nullrenderer_x64");
         if std::path::Path::new("/browse-fixture").exists() {
-            let query = |input: &str| {
-                let ticket = store(&format!("catalog\n{input}"), 200);
-                let id = ticket
-                    .split_once("\"ticket\":\"")
-                    .unwrap()
-                    .1
-                    .split('"')
-                    .next()
-                    .unwrap();
-                for _ in 0..90 {
-                    let result = store(&format!("catalog\npoll\n{id}"), 200);
-                    if !result.contains("\"pending\":true") {
-                        return result;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(100))
-                }
-                panic!("catalog timeout")
-            };
             store("catalog\nsave\nhttp://invalid/path:80\nkeep", 409);
             let cfg = store(
                 "catalog\nsave\nsocks5h://proxy.test:1080\n0123456789abcdef0123456789abcdef",
                 200,
             );
             assert!(cfg.contains("\"hasKey\":true") && !cfg.contains("abcdef"));
-            let first = query("trend\n1\nshowme");
+            let old = store("catalog\nnetwork", 200);
             assert!(
-                first.contains("HTTP 403")
-                    && first.contains("已切换")
-                    && first.contains("指定代理")
+                old.contains("\"hasKey\":true")
+                    && old.contains("\"dns\":\"smart\"")
+                    && !old.contains("abcdef")
             );
-            assert!(query("trend\n1\nshowme").contains("cacheAge"));
-            assert!(query("test-details").contains("3014076942"));
-            assert!(store("catalog\nsave\n\n", 200).contains("\"hasKey\":false"));
-            assert!(!query("trend\n1\nshowme").contains("cacheAge"));
+            store("catalog\nconfigure\n\nkeep\n1\ninvalid\n30\n1", 409);
+            let response = store(
+                "catalog\nconfigure\nhttp://127.0.0.1:1\n\n1\nsystem\n0\n0",
+                200,
+            );
+            assert!(response.contains("\"hasKey\":false") && response.contains("\"interval\":0"));
+            assert!(store("catalog\ndiagnose", 200).contains("\"running\":true"));
+            let mut status = String::new();
+            for _ in 0..80 {
+                status = store("catalog\nnetwork", 200);
+                if status.contains("\"running\":false") {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            assert!(
+                status.contains("\"running\":false")
+                    && !status.contains("\"at\":0")
+                    && status.contains("指定代理"),
+                "{status}"
+            );
+            store("catalog\nconfigure\n\n\n1\nsmart\n30\n1", 200);
             println!("CATALOG_OK");
         }
         let script = base.join("steamcmd/steamcmd.sh");

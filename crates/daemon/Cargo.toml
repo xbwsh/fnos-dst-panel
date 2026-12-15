@@ -10,3 +10,6 @@ dst-protocol = { path = "../protocol" }
 dst-dst = { path = "../dst" }
 mlua = { version = "0.11.4", features = ["lua51", "vendored"] }
 libc = "0.2.191"
+
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "socks"] }
+hickory-proto = { version = "0.24", default-features = false }

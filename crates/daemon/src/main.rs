@@ -1,3 +1,4 @@
+mod network;
 mod rooms;
 mod steam;
 use dst_protocol::{data, snapshot, socket};
@@ -34,6 +35,7 @@ fn main() -> io::Result<()> {
     steam::updates::restore(&data());
     steam::jit::recover(&data()).map_err(io::Error::other)?;
     steam::jit::schedule(data());
+    steam::catalog::schedule(data());
     let mut cache = String::new();
     let mut last = Instant::now();
     for conn in listener.incoming() {

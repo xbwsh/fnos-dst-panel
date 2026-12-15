@@ -112,3 +112,5 @@ summary{cursor:pointer;color:var(--accent)}
  .metrics article,.rooms article{padding:30px}
  .rooms p,.rooms .detail,.metrics small{font-size:16px}
 }
+
+@media(max-width:600px){nav svg{display:none}nav a{padding:7px 4px;font-size:12px;white-space:nowrap}nav{overflow-x:auto;justify-content:safe space-evenly}}
