@@ -20,11 +20,12 @@ const themeOverrides:GlobalThemeOverrides={
   Dialog:{borderRadius:'var(--dst-radius-surface)'},
   Card:{borderRadius:'var(--dst-radius-surface)'}
 }
-const credit='v0.5.0 · 关东'
+const credit='v0.5.1 · 关东'
 const repository='https://github.com/xbwsh/fnos-dst-panel'
 const panel=usePanel()
 const route=useRoute()
 const host=ref<HTMLElement>()
+const content=ref<HTMLElement>()
 const editing=ref(false)
 const editorVisible=computed(()=>editing.value&&route.path==='/')
 const toolsVisible=computed(()=>route.path==='/tools')
@@ -34,7 +35,10 @@ root.innerHTML='<style>'+scrollbarStyle+controlsStyle+'</style>'+controlsHtml
 const confirmation=ref<InstanceType<typeof PanelConfirm>>()
 const requestConfirm=(...args:Parameters<InstanceType<typeof PanelConfirm>['ask']>)=>confirmation.value!.ask(...args)
 watch(()=>route.fullPath,()=>confirmation.value?.dismiss())
-const commands=bindControls(root,catalog,(active:boolean)=>{editing.value=active;window.scrollTo(0,0)},panel.refresh,requestConfirm,readRoomPassword)
+watch([()=>route.path,()=>route.query.tab,editorVisible],()=>{
+  if(content.value)content.value.scrollTop=0
+},{flush:'post'})
+const commands=bindControls(root,catalog,(active:boolean)=>{editing.value=active},panel.refresh,requestConfirm,readRoomPassword)
 provide(controlsKey,commands)
 onMounted(()=>host.value!.appendChild(root.host))
 watch(()=>panel.management,data=>{if(data)commands.sync(data)})
@@ -90,15 +94,17 @@ watch(visibility,v=>{if(v==='visible')reload()})
         </NButton>
       </div>
     </header>
-    <p v-if="panel.error" role="alert" class="notice">{{ panel.error }}</p>
-    <div class="management-host" ref="host"></div>
-    <template v-if="panel.device && !editorVisible">
-      <RouterView/>
-      <footer>{{ toolsVisible?'本地状态刷新于':'最近更新' }} {{ panel.updated }}　·　{{ toolsVisible?'点击「检查全部更新」查询上游版本':'每 5 秒刷新' }}</footer>
-    </template>
-    <p v-else-if="!panel.error && !panel.device" role="status">正在连接管理服务…</p>
+    <div class="page-content" ref="content">
+      <p v-if="panel.error" role="alert" class="notice">{{ panel.error }}</p>
+      <div class="management-host" ref="host"></div>
+      <template v-if="panel.device && !editorVisible">
+        <RouterView/>
+        <footer>{{ toolsVisible?'本地状态刷新于':'最近更新' }} {{ panel.updated }}　·　{{ toolsVisible?'点击「检查全部更新」查询上游版本':'每 5 秒刷新' }}</footer>
+      </template>
+      <p v-else-if="!panel.error && !panel.device" role="status">正在连接管理服务…</p>
+      <small class="mobile-credit">{{credit}} · <a :href="repository" target="_blank" rel="noopener noreferrer">GitHub ↗</a></small>
+    </div>
   </main>
-  <small class="mobile-credit">{{credit}} · <a :href="repository" target="_blank" rel="noopener noreferrer">GitHub ↗</a></small>
 </div>
 </NConfigProvider>
 </template>

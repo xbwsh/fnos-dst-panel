@@ -87,6 +87,20 @@ async function test(browser){
  assert.equal(await page.locator('aside').evaluate(el=>el.getAnimations({subtree:true}).length),0)
  await page.getByLabel('展开导航').click()
  await page.emulateMedia({reducedMotion:'no-preference'})
+ async function checkFixedHeader(){
+   const result=await page.evaluate(()=>{
+     const pane=document.querySelector('.page-content')
+     const head=document.querySelector('header')
+     const top=head.getBoundingClientRect().top
+     pane.scrollTop=pane.scrollHeight
+     const bottom=head.getBoundingClientRect().bottom
+     const ok=pane.scrollTop>0&&top>=0&&head.getBoundingClientRect().top===top&&window.scrollY===0&&
+       bottom<=pane.getBoundingClientRect().top+1&&document.documentElement.scrollHeight<=innerHeight
+     pane.scrollTop=0
+     return ok
+   })
+   assert.ok(result,'only content below the header should scroll')
+ }
  const playerCount=page.locator('.rooms .detail').filter({hasText:'在线玩家'}).locator('b').first()
  assert.equal(await playerCount.innerText(),'0 / 6')
  assert.equal(await page.locator('.direct code').innerText(),'192.0.2.10:10999')
@@ -200,7 +214,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.5.0.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.5.1.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -260,7 +274,7 @@ async function test(browser){
    assert.ok(layout.columns>=min&&layout.width<400)
    if(width===1920){
      await page.locator('.worldCard img').first().evaluate(img=>img.decode())
-     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.5.0.png'})
+     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.5.1.png'})
      await page.locator('#worldSearch').fill('season_start')
      await page.locator('#generation').click()
      await page.locator('#worldSearch').fill('season_start')
@@ -316,9 +330,10 @@ async function test(browser){
  await radius('#jitPanel .jitCredit a','8px')
  for(const [width,height] of [[390,720],[1180,820]]){
    await page.setViewportSize({width,height})
+   await checkFixedHeader()
    const card=page.locator('#jitPanel')
    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
-   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.5.0-'+width+'.png'})
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.5.1-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
@@ -440,12 +455,14 @@ async function test(browser){
  await page.getByText('无人在线',{exact:true}).waitFor()
  await page.getByText('流畅',{exact:true}).waitFor()
  await page.locator('.worlds canvas').first().waitFor()
+ await checkFixedHeader()
  assert.ok(await page.evaluate(()=>document.body.scrollWidth<=innerWidth))
  await page.setViewportSize({width:1440,height:1000})
  await page.emulateMedia({colorScheme:'light'})
  await page.locator('.shell:not(.dark)').waitFor()
  await page.waitForTimeout(350)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.5.0.png',fullPage:true})
+ await checkFixedHeader()
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.5.1.png',fullPage:true})
  for(const n of ['5','15','30','60'])await page.getByLabel('趋势时间范围').selectOption(n)
  for(const i of ['1','2','3','4','5'])await page.getByLabel('趋势指标').selectOption(i)
  await page.getByText('玩家峰值 2 人').waitFor()
