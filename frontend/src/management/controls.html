@@ -1,0 +1,197 @@
+<section id="toolsPage" hidden>
+<div class="scanBar">
+<div><h2 id="updateSummary" role="status">正在读取组件信息</h2>
+<p id="scanHint">对比已安装版本与上游公开版本。</p></div>
+<button id="scanAll" disabled><svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M21 10a9 9 0 0 0-15-5L3 8m0-5v5h5M3 14a9 9 0 0 0 15 5l3-3m0 5v-5h-5"/></svg><span id="scanText">检查全部更新</span></button>
+</div>
+<div id="note" role="alert"></div>
+<article class="steam" id="game" hidden>
+<div class="componentRow">
+<div class="componentName"><span class="symbol"><svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h1M7 17.5h1"/></svg></span><div><h2>饥荒联机版专服</h2><p>Steam · 343050</p></div></div>
+<div class="releasePair"><div>当前版本<strong id="gameLocal">—</strong></div>
+<div>上游版本<strong id="gameRemote">—</strong></div></div>
+<span class="badge" id="gameBadge">读取中</span>
+<div class="actions"><button id="gameInstall" disabled>安装专服</button><button class="sub" id="gameRefresh" disabled>检查更新</button><button class="cancel" id="gameCancel" hidden>取消任务</button></div>
+</div>
+<div class="componentMeta"><span id="gameStamp"></span><span id="gameVersion"></span></div>
+<progress id="gameProgress" hidden aria-label="专服任务进度"></progress>
+<div id="gameActivity" role="status"></div>
+<details id="gameLog"><summary>最近一次专服日志</summary><div id="gameHistory"></div></details>
+
+<details class="settings"><summary>下载地区与安装信息 · 维护</summary>
+<div class="actions"><button class="sub" id="gameManual" hidden>手动更新</button><button class="sub" id="repair" hidden disabled>校验并修复</button></div>
+<p>Linux 64 位 · 原版独立安装 · Steam App 343050</p>
+<div id="gameFacts"></div>
+<div class="routes">
+<label>下载地区<select id="region"><option value="china">国内优先（实验）</option><option value="auto">Steam 自动</option></select></label>
+<p id="regionNote">向 Steam 请求中国大陆下载地区，实际节点由 Steam 分配。失败后自动切换一次。</p>
+</div>
+</details>
+</article>
+<article class="steam" id="steam" hidden>
+<div class="componentRow">
+<div class="componentName"><span class="symbol"><svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg></span><div><h2>SteamCMD</h2><p>安装与维护工具</p></div></div>
+<div class="releasePair"><div>当前版本<strong id="steamLocal">—</strong></div>
+<div>上游版本<strong id="steamRemote">—</strong></div></div>
+<span class="badge" id="badge">读取中</span>
+<div class="actions"><button id="install" disabled>安装 SteamCMD</button><button class="sub" id="steamRefresh" disabled>检查更新</button><button class="cancel" id="steamCancel" hidden>取消任务</button></div>
+</div>
+<div class="componentMeta"><span id="steamStamp"></span></div>
+<progress id="progress" hidden aria-label="任务执行中"></progress>
+<div id="activity" role="status"></div>
+<details id="logbox"><summary>最近一次任务日志</summary><div id="history"></div></details>
+
+<details class="settings"><summary>下载线路与运行依赖 · 维护</summary>
+<div class="actions"><button class="sub" id="steamManual" hidden>手动更新</button><button class="sub" id="verify" disabled>验证启动</button></div>
+<p>在应用私有目录中安装 Valve 命令行工具。首次启动需要联网更新，无需 Steam 账号。</p>
+<div id="facts"></div>
+<div class="routes">
+<label>下载线路<select id="route">
+<option value="smart">智能测速</option><option value="china">国内 CDN 优先</option>
+<option value="official">SteamCMD 官方直连</option><option value="proxy">自定义代理</option>
+<option value="import">导入更新包</option></select></label>
+<input id="proxy" hidden aria-label="代理服务器" placeholder="http://192.168.1.2:7890" autocomplete="off">
+<input id="files" hidden type="file" multiple aria-label="选择 SteamCMD 更新包">
+<p id="hint">由 NAS 实测线路，优先使用最快的节点。下载失败时自动回退到官方更新。</p>
+</div>
+</details>
+</article>
+<article class="steam" id="jitPanel">
+<div class="componentRow">
+<div class="componentName"><span class="symbol"><svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M14 2 4 14h7l-1 8 10-12h-7z"/></svg></span><div><h2>LuaJIT 加速</h2><p>可选 · 实验性</p></div></div>
+<div class="releasePair"><div>当前版本<strong id="jitLocal">—</strong></div>
+<div>上游版本<strong id="jitRemote">—</strong></div></div>
+<span class="badge" id="jitBadge">读取中</span>
+<div class="actions">
+<button id="jitInstall" disabled>在线安装</button><button class="sub" id="jitRefresh" disabled>检查更新</button><button class="cancel" id="jitCancel" hidden>取消任务</button>
+</div>
+</div>
+<div class="componentMeta"><span id="jitStamp"></span><label class="toggle"><input type="checkbox" id="jitAuto" disabled>自动更新正式版</label></div>
+<div class="jitCredit">LuaJIT 加速采用 fesil 开发的 DontStarveLuaJIT2。<a href="https://github.com/fesily/DontStarveLuaJIT2" target="_blank" rel="noopener noreferrer">https://github.com/fesily/DontStarveLuaJIT2</a></div>
+<div class="jitWarning" role="note"><strong>本面板不支持「璇儿」模组与 LuaJIT 同时启用。</strong>使用「璇儿」时，请关闭房间的 LuaJIT 优化，改用原版 Lua。</div>
+<progress id="jitProgress" hidden aria-label="引擎下载进度"></progress>
+<p id="jitMsg" role="status"></p>
+
+<details class="settings"><summary>离线导入与维护</summary>
+<p>可选组件 · DontStarveLuaJIT2 · Linux x64。原版开服可跳过。安装前请停止所有房间，安装后不会自动启用。</p>
+<div class="routes">
+<strong id="jitVersion">正在读取版本</strong>
+<p>启用后每天检查一次，仅在所有房间停服且没有维护任务时更新已安装的组件。所有房间共用引擎版本。</p>
+<p>网络较慢时可先下载 <a id="jitLink" target="_blank" rel="noopener noreferrer">官方 linux_Mod.zip ↗</a>，无需解压。程序会校验 SHA-256 和系统依赖。</p>
+<input id="jitFile" type="file" hidden accept=".zip" aria-label="选择 LuaJIT 离线包">
+</div>
+<div class="actions"><button class="sub" id="jitManual" hidden>重新安装</button><button class="sub" id="jitImport" disabled>离线导入</button>
+<button class="sub" id="jitCheck" hidden>检查依赖</button><button class="sub" id="jitRemove" hidden>卸载引擎</button>
+</div><small>该第三方原生模块将随游戏进程运行。首次使用请先备份存档并用测试房间验证。</small>
+</details>
+</article>
+<p class="sources">专服对比 SteamCMD.net 提供的公开分支 Build ID，SteamCMD 对比 Valve 运行时清单，LuaJIT 对比 GitHub 正式版。检查操作只查询版本。已开启的 LuaJIT 自动更新仍按原计划执行。</p>
+</section>
+<section id="editor" hidden aria-labelledby="roomTitle">
+<form id="roomForm" autocomplete="off">
+<div class="row"><h2 id="roomTitle">新建房间</h2><button id="close" type="button" class="sub" aria-label="关闭"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 5l14 14M19 5 5 19"/></svg></button></div>
+<div class="worldTabs"><button type="button" id="tabRoom">房间设置</button><button type="button" id="tabM">地面世界</button><button type="button" id="tabC">洞穴世界</button><button type="button" id="tabReview">配置预览</button></div>
+<fieldset id="worldPanel" hidden>
+<section class="presetSide">
+<strong id="presetTitle">世界预设</strong>
+<small id="worldHint"></small>
+<div id="presetTools" class="worldTools">
+<button type="button" class="sub" id="worldReset">恢复本页预设</button><button type="button" class="sub" id="worldImport">导入 JSON</button><button type="button" class="sub" id="worldExport">导出 JSON</button><input type="file" id="worldFile" accept=".json" hidden></div>
+<small role="status" id="worldFeedback"></small>
+<div id="worldJumps"></div>
+</section>
+<div id="worldFilters">
+<div class="worldTools"><button type="button" id="rules">世界设置</button><button type="button" id="generation">地图生成</button><small id="worldCount"></small></div>
+<div class="worldTools"><input id="worldSearch" type="search" placeholder="搜索名称或英文参数" aria-label="搜索世界选项"><select id="worldGroup" aria-label="分类"></select></div>
+</div>
+<div id="worldGrid"></div>
+</fieldset>
+<fieldset id="roomFields">
+<section class="roomSection"><h3 class="wide">基本设置</h3>
+<label class="wide">房间名称<input id="roomName" placeholder="例：松林小屋" required maxlength="48"></label>
+<label class="wide">房间描述<input id="roomDesc" placeholder="选填，向玩家介绍这个世界" maxlength="140"></label>
+<label>游戏模式<select id="roomMode"><option value="survival">生存</option><option value="endless">无尽</option><option value="wilderness">荒野</option></select></label>
+<label>人数上限<select id="players"><option value="1">1 人</option><option value="2">2 人</option><option value="3">3 人</option><option value="4">4 人</option><option value="5">5 人</option><option value="6" selected>6 人</option></select></label>
+<div class="options wide"><label class="toggle"><input type="checkbox" id="caves" checked>启用洞穴</label><label class="toggle"><input type="checkbox" id="pause" checked>无人暂停</label><label class="toggle"><input type="checkbox" id="pvp">玩家对战</label></div>
+<small class="wide" id="portNote">保存时自动分配独立端口，保存后可手动启动房间。</small>
+<label class="wide toggle"><input type="checkbox" id="autoRestart">崩溃后自动重启整个房间</label>
+<small class="wide">意外退出后依次等待 5、15、45 秒，最多重试 3 次。手动停止和停用应用时不会重启。</small>
+</section>
+<section class="roomSection"><h3 class="wide">访问与引擎</h3>
+<div class="secret"><label for="roomPass">房间密码</label>
+<div class="passField"><input type="text" id="roomPass" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="选填，留空公开">
+<button type="button" id="passEye" aria-label="隐藏房间密码" title="隐藏房间密码" aria-controls="roomPass">
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M3 3L21 21"/></svg>
+</button></div></div>
+<label class="secret">服务器令牌<select id="tokenMode"><option id="globalOption" value="global">全局令牌</option><option value="own">独立令牌</option><option value="later">稍后填写</option></select></label>
+<label id="ownLabel" class="wide">独立令牌（Token）<input type="password" id="roomToken" maxlength="2048" autocomplete="new-password"></label>
+<small class="wide" id="tokenWarning"></small>
+<div id="roomHelp" class="wide"></div>
+<small class="wide">清空密码并保存后，玩家可免密加入。令牌不会回显。建议使用 HTTPS。</small>
+<div class="wide jitSetting">
+<label class="switchRow">启用 LuaJIT 优化（实验性）<input id="jitEnabled" role="switch" type="checkbox" aria-describedby="jitConflict engineNote"></label>
+<small id="jitConflict">使用「璇儿」模组时，请关闭 LuaJIT 优化，两者无法在本面板中共存。</small>
+<small id="engineNote"></small>
+<label class="wide toggle" id="fallbackLabel" hidden><input type="checkbox" id="jitFallback" checked>依赖不兼容或启动早期异常时回退原版</label>
+<details id="jitOptions" hidden>
+<summary>LuaJIT 配置 · 地面和洞穴共用</summary>
+<label class="toggle"><input type="checkbox" id="jitCompile">启用 JIT 编译（关闭后用 LuaJIT 解释执行）</label>
+<label class="toggle"><input type="checkbox" id="jitHide">对普通模组隐藏全局 jit 变量</label>
+<label class="toggle"><input type="checkbox" id="jitIncremental">限制强制完整回收（可能增加内存占用）</label>
+<label class="toggle"><input type="checkbox" id="jitFrame">利用帧间空闲时间回收内存</label>
+<label class="toggle"><input type="checkbox" id="jitFork">使用子进程存档（实验性，建议先备份）</label>
+<button type="button" class="sub" id="jitReset">恢复五项默认值</button>
+</details>
+</div>
+</section>
+</fieldset>
+<div role="alert" id="formError"></div>
+<div class="actions"><button type="button" class="sub" id="discard">取消</button><button type="submit" id="saveRoom">保存配置</button></div>
+</form>
+</section>
+<dialog id="monitor" aria-labelledby="monitorTitle">
+<div class="row"><h2 id="monitorTitle">玩家与资源</h2><button class="sub" id="closeMonitor">关闭</button></div>
+<h3>进程资源</h3><div id="shards"></div>
+<small>CPU 每个逻辑核心计为 100%，内存为常驻集（RSS）。</small>
+<h3 id="onlineTitle">在线玩家</h3>
+<small id="playerStatus" role="status"></small>
+<div id="playerNotice" role="alert"></div>
+<div id="roster"></div>
+<small>每 6 秒从游戏内查询，切换世界时可能短暂延迟。踢出后玩家仍可重新加入。</small>
+</dialog>
+<dialog id="live" aria-labelledby="logTitle">
+<div class="row"><h2 id="logTitle">房间日志</h2><button class="sub" id="closeLive">关闭</button></div>
+<p class="foot" id="logState"></p>
+<pre id="output" tabindex="0"></pre>
+<div class="row"><small>最近 100 行 · 每 2 秒刷新</small><label><input type="checkbox" id="follow" checked> 跟随最新</label></div>
+</dialog>
+<dialog id="globalDialog" aria-labelledby="globalTitle">
+<form id="globalForm" autocomplete="off">
+<div class="row"><h2 id="globalTitle">全局令牌管理</h2><span id="globalState" class="badge"></span></div>
+<fieldset id="globalFields">
+<div id="globalHelp" class="wide">
+<details id="tokenGuide"><summary id="tokenGuideTitle">如何获取服务器令牌？</summary>
+<div id="tokenSteps" role="region" aria-labelledby="tokenGuideTitle" tabindex="0">
+<ol>
+<li>打开 <a href="https://accounts.klei.com/account/game/servers?game=DontStarveTogether" target="_blank" rel="noopener noreferrer">Klei 官方服务器管理页 ↗</a>，用拥有《饥荒联机版》的 Steam 账号登录。</li>
+<li>在页面下方找到 Cluster Name，填写一个方便辨认的名称，如「我的飞牛」，点击 Add New Server（添加新服务器）。已有令牌可跳过这一步。</li>
+<li>在列表中复制完整的 Cluster Token。只复制令牌值，别复制名称、引号或空格。</li>
+<li>回到面板，粘贴到全局令牌框并保存，或在房间里选择「独立令牌」后粘贴并保存配置。地面和洞穴共用一个令牌。</li>
+</ol>「已配置」只代表已保存，尚未联网验证。请勿分享令牌或截图。</div></details>
+</div>
+<label class="wide">全局服务器令牌<input id="globalValue" type="password" autocomplete="new-password" required maxlength="2048" placeholder="粘贴 Klei 签发的令牌"></label>
+<div class="wide" id="globalUsage"></div>
+<small class="wide">新建房间默认选用已配置的全局令牌。独立令牌不受影响。令牌明文保存在应用私有目录，建议使用 HTTPS。</small>
+<div class="wide" id="globalError" role="alert"></div>
+</fieldset>
+<div class="actions"><button id="clearGlobal" type="button" class="sub">清除</button><button id="cancelGlobal" type="button" class="sub">取消</button><button id="saveGlobal" type="submit">保存令牌</button></div>
+</form></dialog>
+<dialog id="deleteRoom" aria-labelledby="deleteTitle">
+<form id="deleteForm" autocomplete="off">
+<h2 id="deleteTitle">永久删除房间</h2>
+<p id="deleteSummary"></p>
+<p>将永久删除本房间的配置、独立令牌、地面和洞穴存档（包括已停用的洞穴）。其他房间、全局令牌和专服安装文件将保留。</p>
+<fieldset><label class="wide">输入完整房间名以确认<input id="deleteName" required maxlength="48" autofocus></label></fieldset>
+<p id="deleteError" role="alert"></p>
+<div class="actions"><button type="button" class="sub" id="deleteCancel">取消</button><button type="submit" id="deleteConfirm" disabled>永久删除</button></div>
+</form></dialog>

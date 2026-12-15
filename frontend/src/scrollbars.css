@@ -1,0 +1,5 @@
+/* Shared by the panel document and the management shadow root.
+   Keep overflow and input handling on the original scroll containers. */
+* { scrollbar-width: none; }
+*::-webkit-scrollbar { display: none; }
+.n-scrollbar-rail { display: none !important; }

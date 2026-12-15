@@ -1,0 +1,38 @@
+# 饥荒联机版开服管理
+
+面向飞牛 fnOS x86_64 的非官方开服面板。使用 Rust、Vue 3 与 TypeScript，直接从飞牛管理员桌面进入，无需 Docker。
+
+## 用法
+
+1. 在飞牛应用中心手动安装自行构建的 FPK。测试包没有可信签名，请核对源码和构建环境。
+2. 从「安装与更新」安装 [SteamCMD](docs/SteamCMD.md) 和 [饥荒联机版专服](docs/Game.md)。
+3. [获取 Klei 服务器令牌](docs/Rooms.md#如何获取服务器令牌)，新建房间并配置地面和洞穴。建议先设置房间密码，备份存档后再更新。
+4. 在运行概览启动房间，查看[玩家、日志和房间状态](docs/Rooms.md)。加密房间的直连指令包含密码，只发给受邀玩家。请通过 HTTPS 管理。
+
+## 从源码构建
+
+在 Linux x86_64 上准备 Rust stable、Node.js 22.12 或更新版本、npm、Python 3.11 和飞牛 fnpack。确保 fnpack 在 PATH 中，或设置 FNPACK 指向其路径。构建脚本联网下载并校验所需的 Debian 运行库。
+
+~~~sh
+rustup target add x86_64-unknown-linux-musl
+npm --prefix frontend ci
+python3 scripts/build.py
+python3 scripts/verify.py dist/dstpanel.fpk
+~~~
+
+前端改动请参阅[设计规范](docs/Design.md)。运行下列命令进行基本检查。
+
+~~~sh
+npm --prefix frontend run build
+node tests/steam-ui.mjs
+node tests/performance.mjs
+cargo test --workspace --locked --target x86_64-unknown-linux-musl
+~~~
+
+## 组件与致谢
+
+- 可选的 [DontStarveLuaJIT2](https://github.com/fesily/DontStarveLuaJIT2) 由 fesil 开发，详见[配置和兼容性说明](docs/LuaJIT.md)。本面板不支持「璇儿」与 LuaJIT 同时启用。
+- 感谢 [DMP](https://github.com/miracleEverywhere/dst-management-platform-api) 和 [DMP-Web](https://github.com/miracleEverywhere/dst-management-platform-web) 提供功能设计参考。
+- 仓库采用独立的应用和分类图标，不含游戏美术、专服、SteamCMD、LuaJIT 二进制或任何个人房间数据。世界设置表由 scripts/world_options.py 从本地游戏文件提取配置项。第三方软件与游戏内容的权利归各自权利人。
+
+自研代码采用 [MIT 许可](LICENSE)。维护者 关东 · [问题反馈](https://github.com/xbwsh/fnos-dst-panel/issues)

@@ -1,0 +1,12 @@
+/.tools/
+/target/
+/dist/
+/references/
+/packaging/fnos/app/bin/
+__pycache__/
+*.fpk
+*.key
+*.pem
+
+/frontend/node_modules/
+/frontend/dist/

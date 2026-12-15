@@ -1,0 +1,69 @@
+#!/bin/bash
+set -eu
+umask 077
+: "${TRIM_PKGVAR:?}" "${TRIM_APPDEST:?}"
+cd "$TRIM_APPDEST"
+bin="$TRIM_APPDEST/bin"
+report() {
+    echo "$1" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+}
+# Validate the executable before trusting any saved PID.
+owned() {
+    [ -f "$1.pid" ] || return 1
+    read -r pid < "$1.pid" || return 1
+    case "$pid" in ''|*[!0-9]*|0|1) return 1;; esac
+    [ "/proc/$pid/exe" -ef "$bin/$1" ] && kill -0 "$pid" 2>/dev/null
+}
+healthy() {
+    owned "$1" && "$bin/$1" check >/dev/null 2>&1
+}
+stop_one() {
+    if owned "$1"; then
+        kill -TERM "$pid" 2>/dev/null || ! owned "$1" || return 1
+        for i in {1..50}; do
+            owned "$1" || break
+            sleep .1
+        done
+        if owned "$1"; then return 1; fi
+    fi
+    rm -f -- "$1.pid"
+}
+start_one() {
+    if healthy "$1"; then return 0; fi
+    if owned "$1"; then report "$1 正在运行，但健康检查失败"; return 1; fi
+    nohup "$bin/$1" </dev/null >>"$1.log" 2>&1 9>&- &
+    echo "$!" > "$1.pid"
+    for i in {1..40}; do
+        sleep .1
+        if healthy "$1"; then return 0; fi
+        owned "$1" || break
+    done
+    report "$1 启动失败，请检查应用目录中的 $1.log"
+    stop_one "$1"
+    return 1
+}
+case "${1:-}" in
+    status) healthy dst-daemon && healthy dst-panel && exit 0; exit 3;;
+    start|stop)
+        exec 9>> lifecycle.lock
+        flock -w 10 9 || exit 1
+        if [ "$1" = stop ]; then
+            : > .stopping
+            trap 'rm -f -- .stopping' EXIT
+            exec 8>> "$TRIM_PKGVAR/steam.lock"
+            if ! flock -w 45 8; then
+                report "房间或下载任务尚未退出，请在面板检查日志后重试"
+                exit 1
+            fi
+            stop_one dst-panel
+            stop_one dst-daemon
+        else
+            rm -f -- .stopping
+            start_one dst-daemon
+            if ! start_one dst-panel; then
+                stop_one dst-daemon
+                exit 1
+            fi
+        fi;;
+    *) exit 1;;
+esac

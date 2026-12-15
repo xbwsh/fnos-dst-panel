@@ -1,0 +1,5 @@
+* text=auto
+packaging/fnos/cmd/* text eol=lf
+*.sh text eol=lf
+*.png binary
+*.PNG binary

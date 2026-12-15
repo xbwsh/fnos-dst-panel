@@ -1,0 +1,10 @@
+[package]
+name = "dst-daemon"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+json = "0.12.4"
+dst-protocol = { path = "../protocol" }
+dst-dst = { path = "../dst" }

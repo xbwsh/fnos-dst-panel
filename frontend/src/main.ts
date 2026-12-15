@@ -1,0 +1,19 @@
+import {createApp} from 'vue'
+import {createPinia} from 'pinia'
+import {createRouter,createWebHashHistory} from 'vue-router'
+import App from './App.vue'
+import Overview from './views/Overview.vue'
+import Performance from './views/Performance.vue'
+import './style.css'
+
+const router=createRouter({
+  history:createWebHashHistory(),
+  routes:[
+    {path:'/',component:Overview,meta:{title:'运行概览'}},
+    {path:'/performance',component:Performance,meta:{title:'性能中心'}},
+    {path:'/tools',component:{render:()=>null},meta:{title:'安装与更新'}},
+    {path:'/device',redirect:{path:'/performance',query:{tab:'device'}}},
+    {path:'/:pathMatch(.*)*',redirect:'/'}
+  ]
+})
+createApp(App).use(createPinia()).use(router).mount('#app')

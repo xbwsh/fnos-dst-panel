@@ -1,0 +1,104 @@
+<script setup lang="ts">
+import {computed, watch,provide,ref,onMounted} from 'vue'
+import {useStorage,usePreferredDark,useIntervalFn,useDocumentVisibility} from '@vueuse/core'
+import {NConfigProvider,NButton,NSelect,darkTheme,type GlobalThemeOverrides} from 'naive-ui'
+import {ArrowUpRight,CodeXml,Activity,LayoutDashboard,PanelLeft,Package,RefreshCw} from '@lucide/vue'
+import {usePanel} from './stores/panel'
+import {useRoute} from 'vue-router'
+import {controlsKey} from './management/context'
+import PanelConfirm from './views/PanelConfirm.vue'
+import {readRoomPassword} from './api'
+import {bindControls} from './management/controls.js'
+import controlsHtml from './management/controls.html?raw'
+import './scrollbars.css'
+import scrollbarStyle from './scrollbars.css?raw'
+import controlsStyle from './management/controls.css?raw'
+import catalog from '../../web/world.tsv?raw'
+
+const themeOverrides:GlobalThemeOverrides={
+  common:{borderRadius:'var(--dst-radius-control)',borderRadiusSmall:'var(--dst-radius-detail)'},
+  Dialog:{borderRadius:'var(--dst-radius-surface)'},
+  Card:{borderRadius:'var(--dst-radius-surface)'}
+}
+const credit='v0.4.0 · 关东'
+const repository='https://github.com/xbwsh/fnos-dst-panel'
+const panel=usePanel()
+const route=useRoute()
+const host=ref<HTMLElement>()
+const editing=ref(false)
+const editorVisible=computed(()=>editing.value&&route.path==='/')
+const toolsVisible=computed(()=>route.path==='/tools')
+const root=document.createElement('div').attachShadow({mode:'open'})
+// Only static bundled controls are parsed as HTML. Server values use textContent.
+root.innerHTML='<style>'+scrollbarStyle+controlsStyle+'</style>'+controlsHtml
+const confirmation=ref<InstanceType<typeof PanelConfirm>>()
+const requestConfirm=(...args:Parameters<InstanceType<typeof PanelConfirm>['ask']>)=>confirmation.value!.ask(...args)
+watch(()=>route.fullPath,()=>confirmation.value?.dismiss())
+const commands=bindControls(root,catalog,(active:boolean)=>{editing.value=active;window.scrollTo(0,0)},panel.refresh,requestConfirm,readRoomPassword)
+provide(controlsKey,commands)
+onMounted(()=>host.value!.appendChild(root.host))
+watch(()=>panel.management,data=>{if(data)commands.sync(data)})
+watch(editorVisible,visible=>{root.getElementById('editor')!.hidden=!visible},{flush:'sync'})
+watch(toolsVisible,visible=>{
+  root.getElementById('toolsPage')!.hidden=!visible
+  if(visible)commands.openTools()
+},{immediate:true})
+function reload(){
+  return Promise.all([panel.refresh(),toolsVisible.value?commands.loadSteam():undefined])
+}
+const manualRefresh=ref(false)
+async function refreshFromButton(){
+  if(manualRefresh.value)return
+  manualRefresh.value=true
+  try{await reload()}finally{manualRefresh.value=false}
+}
+const theme=useStorage('dstpanel.appearance','system')
+const collapsed=useStorage('dstpanel.sidebar',false)
+const systemDark=usePreferredDark()
+const dark=computed(()=>theme.value==='dark'||(theme.value==='system'&&systemDark.value))
+watch(dark,value=>root.host.classList.toggle('night',value),{immediate:true})
+const choices=[{label:'跟随系统',value:'system'},{label:'浅色模式',value:'light'},{label:'深色模式',value:'dark'}]
+const visibility=useDocumentVisibility()
+useIntervalFn(panel.refresh,5000,{immediateCallback:true})
+watch(visibility,v=>{if(v==='visible')reload()})
+</script>
+<template>
+<NConfigProvider :theme-overrides="themeOverrides" :theme="dark?darkTheme:null">
+<PanelConfirm ref="confirmation"/>
+<div class="shell" :class="{dark,collapsed,editing:editorVisible}">
+  <aside>
+    <div class="brand"><img :src="'/app/dstpanel/icon.png'"  alt=""><b>饥荒联机版<br>开服管理</b></div>
+    <nav>
+      <RouterLink to="/" title="运行概览"><LayoutDashboard/> <span>运行概览</span></RouterLink>
+      <RouterLink to="/performance" title="性能中心"><Activity/> <span>性能中心</span></RouterLink>
+      <RouterLink to="/tools" title="安装与更新"><Package/> <span>安装与更新</span></RouterLink>
+    </nav>
+    <button class="nav-toggle" @click="collapsed=!collapsed" :aria-label="collapsed?'展开导航':'收起导航'"><PanelLeft/> <span>收起导航</span></button>
+    <div class="sidebar-meta">
+      <a class="project-link" :href="repository" target="_blank" rel="noopener noreferrer" title="在 GitHub 查看项目" aria-label="在 GitHub 查看项目"><CodeXml :size="18"/><span>GitHub</span><ArrowUpRight class="out" :size="14"/></a>
+      <small class="app-credit">{{credit}}</small>
+    </div>
+  </aside>
+  <main>
+    <header class="flex items-center justify-between gap-3 flex-wrap">
+      <h1>{{ editorVisible?'房间配置':$route.meta.title }}</h1>
+      <div class="flex items-center gap-2">
+        <span class="theme-label">主题</span>
+        <NSelect v-model:value="theme" :options="choices" :consistent-menu-width="false" class="theme-picker" aria-label="主题"/>
+        <NButton :aria-busy="manualRefresh" @click="refreshFromButton" aria-label="刷新">
+          <RefreshCw :size="16" :class="{'refresh-pending':manualRefresh}"/>
+        </NButton>
+      </div>
+    </header>
+    <p v-if="panel.error" role="alert" class="notice">{{ panel.error }}</p>
+    <div class="management-host" ref="host"></div>
+    <template v-if="panel.device && !editorVisible">
+      <RouterView/>
+      <footer>{{ toolsVisible?'本地状态刷新于':'最近更新' }} {{ panel.updated }}　·　{{ toolsVisible?'点击「检查全部更新」查询上游版本':'每 5 秒刷新' }}</footer>
+    </template>
+    <p v-else-if="!panel.error && !panel.device" role="status">正在连接管理服务…</p>
+  </main>
+  <small class="mobile-credit">{{credit}} · <a :href="repository" target="_blank" rel="noopener noreferrer">GitHub ↗</a></small>
+</div>
+</NConfigProvider>
+</template>

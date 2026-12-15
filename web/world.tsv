@@ -1,0 +1,238 @@
+gen	全局	M	season_start	起始季节	default	default:秋	winter:冬	spring:春	summer:夏	autumn|spring:春或秋	winter|summer:冬季或夏季	autumn|winter|spring|summer:随机
+gen	世界	M	task_set	生物群落	default	default:标准	classic:经典
+gen	世界	M	start_location	出生点	default	default:标准	plus:加强	darkness:黑暗
+gen	世界	MC	world_size	世界大小	default	small:小	medium:中	default:大	huge:巨大
+gen	世界	MC	branching	分支	default	never:从不	least:最少	default:默认	most:最多	random:随机
+gen	世界	MC	loop	环形	default	never:从不	default:默认	always:总是
+gen	世界	M	roads	道路	default	never:无	default:默认
+gen	世界	MC	touchstone	试金石	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	世界	MC	boons	失败的冒险家	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	世界	C	cavelight	洞穴光照	default	never:无	veryslow:极慢	slow:慢	default:默认	fast:快	veryfast:极快
+gen	世界	MC	prefabswaps_start	开始资源多样化	default	classic:经典	default:默认	highly random:非常随机
+gen	世界	M	junkyard	垃圾场	default	never:无	default:默认
+gen	世界	M	moon_fissure	天体裂缝	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	世界	M	balatro	小丑	default	never:无	default:默认
+gen	世界	M	terrariumchest	盒中泰拉	default	never:无	default:默认
+gen	世界	M	stageplays	舞台剧	default	never:无	default:默认
+gen	资源	M	cactus	仙人掌	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	M	ocean_bullkelp	公牛海带	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	C	wormlights	发光浆果	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	MC	marshbush	尖刺灌木	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	MC	rock	巨石	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	C	tree_rock	巨石枝	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	M	moon_sapling	月亮树苗	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	M	moon_rock	月亮石	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	M	moon_tree	月树	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	MC	sapling	树苗	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	MC	trees	树（所有）	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	M	palmconetree	棕榈松果树	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	M	ponds	池塘	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	C	cave_ponds	池塘	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	C	fern	洞穴蕨类	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	M	meteorspawner	流星区域	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	MC	berrybush	浆果丛	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	M	moon_bullkelp	海岸公牛海带	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	M	moon_starfish	海星	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	M	ocean_seastack	海蚀柱	ocean_default	ocean_never:无	ocean_rare:很少	ocean_uncommon:较少	ocean_default:默认	ocean_often:较多	ocean_mostly:很多	ocean_always:大量	ocean_insane:疯狂
+gen	资源	M	moon_hotspring	温泉	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	MC	flint	燧石	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	M	moon_berrybush	石果灌木丛	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	M	carrot	胡萝卜	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	MC	reeds	芦苇	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	M	flowers	花，邪恶花	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	C	lichen	苔藓	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	MC	grass	草	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	C	flower_cave	荧光花	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	MC	mushroom	蘑菇	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	C	mushtree	蘑菇树	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	M	rock_ice	迷你冰川	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	M	tumbleweed	风滚草	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	资源	C	banana	香蕉	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	生物以及刷新点	M	lightninggoat	伏特羊	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	生物以及刷新点	C	bunnymen	兔屋	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	生物以及刷新点	M	rabbits	兔洞	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	生物以及刷新点	C	slurper	啜食者	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	生物以及刷新点	M	ocean_otterdens	水獭掠夺者窝点	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	生物以及刷新点	M	moon_fruitdragon	沙拉蝾螈	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	生物以及刷新点	M	pigs	猪屋	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	生物以及刷新点	M	beefalo	皮弗娄牛	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	生物以及刷新点	C	rocky	石虾	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	生物以及刷新点	M	buzzard	秃鹫	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	生物以及刷新点	C	monkey	穴居猴桶	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	生物以及刷新点	M	catcoon	空心树桩	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	生物以及刷新点	M	moon_carrot	胡萝卜鼠	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	生物以及刷新点	C	slurtles	蛞蝓龟窝	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	生物以及刷新点	M	bees	蜜蜂蜂窝	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	生物以及刷新点	M	ocean_shoal	鱼群	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	生物以及刷新点	M	moles	鼹鼠丘	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	生物以及刷新点	M	ocean_wobsterden	龙虾窝	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	敌对生物以及刷新点	MC	chess	发条装置	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	敌对生物以及刷新点	M	angrybees	杀人蜂蜂窝	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	敌对生物以及刷新点	C	fissure	梦魇裂缝	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	敌对生物以及刷新点	C	worms	洞穴蠕虫	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	敌对生物以及刷新点	M	ocean_waterplant	海草	ocean_default	ocean_never:无	ocean_rare:很少	ocean_uncommon:较少	ocean_default:默认	ocean_often:较多	ocean_mostly:很多	ocean_always:大量	ocean_insane:疯狂
+gen	敌对生物以及刷新点	M	walrus	海象营地	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	敌对生物以及刷新点	M	merm	漏雨的小屋	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	敌对生物以及刷新点	M	houndmound	猎犬丘	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	敌对生物以及刷新点	M	moon_spiders	破碎蜘蛛洞	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	敌对生物以及刷新点	C	cave_spiders	蛛网岩	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	敌对生物以及刷新点	MC	spiders	蜘蛛巢	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	敌对生物以及刷新点	C	bats	蝙蝠	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	敌对生物以及刷新点	MC	tentacles	触手	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+gen	敌对生物以及刷新点	M	tallbirds	高脚鸟	default	never:无	rare:很少	uncommon:较少	default:默认	often:较多	mostly:很多	always:大量	insane:疯狂
+rule	全局	M	specialevent	活动	default	none:无	default:自动
+rule	全局	M	autumn	秋	default	noseason:无	veryshortseason:极短	shortseason:短	default:默认	longseason:长	verylongseason:极长	random:随机
+rule	全局	M	winter	冬	default	noseason:无	veryshortseason:极短	shortseason:短	default:默认	longseason:长	verylongseason:极长	random:随机
+rule	全局	M	spring	春	default	noseason:无	veryshortseason:极短	shortseason:短	default:默认	longseason:长	verylongseason:极长	random:随机
+rule	全局	M	summer	夏	default	noseason:无	veryshortseason:极短	shortseason:短	default:默认	longseason:长	verylongseason:极长	random:随机
+rule	全局	M	day	昼夜选项	default	default:默认	longday:长白天	longdusk:长黄昏	longnight:长夜晚	noday:无白天	nodusk:无黄昏	nonight:无夜晚	onlyday:仅白天	onlydusk:仅黄昏	onlynight:仅夜晚
+rule	全局	S	spawnmode	出生模式	fixed	fixed:绚丽之门	scatter:随机
+rule	全局	S	ghostenabled	冒险家死亡	always	none:更改冒险家	always:变鬼魂
+rule	全局	S	portalresurection	在绚丽之门复活	none	none:禁用	always:启用
+rule	全局	S	ghostsanitydrain	鬼魂理智值惩罚	always	none:禁用	always:启用
+rule	全局	S	resettime	死亡重置倒计时	default	none:禁用	slow:慢	default:默认	fast:快	always:立刻
+rule	全局	M	beefaloheat	皮弗娄牛交配频率	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	全局	S	krampus	坎普斯	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	活动	M	crow_carnival	盛夏鸦年华	default	default:默认	enabled:总是
+rule	活动	M	hallowed_nights	万圣夜	default	default:默认	enabled:总是
+rule	活动	M	winters_feast	冬季盛宴	default	default:默认	enabled:总是
+rule	活动	M	year_of_the_gobbler	火鸡之年	default	default:默认	enabled:总是
+rule	活动	M	year_of_the_varg	座狼之年	default	default:默认	enabled:总是
+rule	活动	M	year_of_the_pig	猪王之年	default	default:默认	enabled:总是
+rule	活动	M	year_of_the_carrat	胡萝卜鼠之年	default	default:默认	enabled:总是
+rule	活动	M	year_of_the_beefalo	皮弗娄牛之年	default	default:默认	enabled:总是
+rule	活动	M	year_of_the_catcoon	浣猫之年	default	default:默认	enabled:总是
+rule	活动	M	year_of_the_bunnyman	兔人之年	default	default:默认	enabled:总是
+rule	活动	M	year_of_the_dragonfly	龙蝇之年	default	default:默认	enabled:总是
+rule	活动	M	year_of_the_snake	洞穴蠕虫之年	default	default:默认	enabled:总是
+rule	活动	M	year_of_the_knight	发条骑士之年	default	default:默认	enabled:总是
+rule	冒险家	M	extrastartingitems	额外起始资源	default	0:总是	5:第5天后	default:第10天后	15:第15天后	20:第20天后	none:从不
+rule	冒险家	M	seasonalstartingitems	季节起始物品	default	never:无	default:默认
+rule	冒险家	M	spawnprotection	防骚扰出生保护	default	never:无	default:自动检测	always:总是
+rule	冒险家	S	dropeverythingondespawn	离开游戏后物品掉落	default	default:默认	always:所有
+rule	冒险家	S	healthpenalty	生命值上限惩罚	always	none:禁用	always:启用
+rule	冒险家	S	lessdamagetaken	受到的伤害	none	always:较少	none:默认	more:较多
+rule	冒险家	S	temperaturedamage	温度伤害	default	nonlethal:非致命	default:默认
+rule	冒险家	S	hunger	饥饿伤害	default	nonlethal:非致命	default:默认
+rule	冒险家	S	darkness	黑暗伤害	default	nonlethal:非致命	default:默认
+rule	冒险家	S	shadowcreatures	理智怪兽	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	冒险家	S	brightmarecreatures	启蒙怪兽	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	世界	M	hounds	猎犬袭击	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	世界	M	winterhounds	寒冰猎犬群	default	never:无	default:默认
+rule	世界	M	summerhounds	火焰猎犬群	default	never:无	default:默认
+rule	世界	C	earthquakes	地震	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	世界	C	wormattacks_boss	大蠕虫	default	never:从不	rare:稀有	default:默认	often:常见	always:总是
+rule	世界	M	lunarhail_frequency	月雹	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	世界	M	petrification	森林石化	default	none:无	few:慢	default:默认	many:快	max:极快
+rule	世界	C	wormattacks	洞穴蠕虫袭击	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	世界	M	meteorshowers	流星频率	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	世界	M	wanderingtrader_enabled	流浪商人	always	none:禁用	always:启用
+rule	世界	M	hunt	狩猎	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	世界	M	alternatehunt	狩猎惊喜	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	世界	M	rifts_enabled	荒野裂隙	default	never:无	default:自动检测	always:总是
+rule	世界	C	rifts_enabled_cave	荒野裂隙	default	never:无	default:自动检测	always:总是
+rule	世界	M	rifts_frequency	荒野裂隙频率	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	世界	C	rifts_frequency_cave	荒野裂隙频率	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	世界	C	atriumgate	远古大门	default	veryslow:极慢	slow:慢	default:默认	fast:快	veryfast:极快
+rule	世界	C	acidrain_enabled	酸雨	always	none:禁用	always:启用
+rule	世界	M	wildfires	野火	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	世界	M	lightning	闪电	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	世界	MC	weather	雨	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	世界	M	frograin	青蛙雨	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	资源再生	MC	regrowth	再生速度	default	never:无	veryslow:极慢	slow:慢	default:默认	fast:快	veryfast:极快
+rule	资源再生	M	cactus_regrowth	仙人掌	default	never:无	veryslow:极慢	slow:慢	default:默认	fast:快	veryfast:极快
+rule	资源再生	C	lightflier_flower_regrowth	光虫花	default	never:无	veryslow:极慢	slow:慢	default:默认	fast:快	veryfast:极快
+rule	资源再生	S	basicresource_regrowth	基础资源	none	none:禁用	always:启用
+rule	资源再生	MC	twiggytrees_regrowth	多枝树	default	never:无	veryslow:极慢	slow:慢	default:默认	fast:快	veryfast:极快
+rule	资源再生	C	tree_rock_regrowth	巨石枝	default	never:无	veryslow:极慢	slow:慢	default:默认	fast:快	veryfast:极快
+rule	资源再生	MC	evergreen_regrowth	常青树	default	never:无	veryslow:极慢	slow:慢	default:默认	fast:快	veryfast:极快
+rule	资源再生	C	mushtree_moon_regrowth	月亮蘑菇树	default	never:无	veryslow:极慢	slow:慢	default:默认	fast:快	veryfast:极快
+rule	资源再生	M	moon_tree_regrowth	月树	default	never:无	veryslow:极慢	slow:慢	default:默认	fast:快	veryfast:极快
+rule	资源再生	M	deciduoustree_regrowth	桦栗树	default	never:无	veryslow:极慢	slow:慢	default:默认	fast:快	veryfast:极快
+rule	资源再生	M	palmconetree_regrowth	棕榈松果树	default	never:无	veryslow:极慢	slow:慢	default:默认	fast:快	veryfast:极快
+rule	资源再生	M	saltstack_regrowth	盐堆	default	never:无	veryslow:极慢	slow:慢	default:默认	fast:快	veryfast:极快
+rule	资源再生	M	carrots_regrowth	胡萝卜	default	never:无	veryslow:极慢	slow:慢	default:默认	fast:快	veryfast:极快
+rule	资源再生	MC	reeds_regrowth	芦苇	default	never:无	veryslow:极慢	slow:慢	default:默认	fast:快	veryfast:极快
+rule	资源再生	M	flowers_regrowth	花	default	never:无	veryslow:极慢	slow:慢	default:默认	fast:快	veryfast:极快
+rule	资源再生	C	flower_cave_regrowth	荧光花	default	never:无	veryslow:极慢	slow:慢	default:默认	fast:快	veryfast:极快
+rule	资源再生	C	mushtree_regrowth	蘑菇树	default	never:无	veryslow:极慢	slow:慢	default:默认	fast:快	veryfast:极快
+rule	非自然传送门资源	M	portal_spawnrate	传送频率	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	非自然传送门资源	M	lightcrab_portalrate	发光蟹	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	非自然传送门资源	M	palmcone_seed_portalrate	棕榈松果树芽	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	非自然传送门资源	M	powder_monkey_portalrate	火药猴	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	非自然传送门资源	M	monkeytail_portalrate	猴尾草	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	非自然传送门资源	M	bananabush_portalrate	香蕉丛	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	M	gnarwail	一角鲸	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	M	penguins	企鸥	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	MC	bunnymen_setting	兔人	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	M	rabbits_setting	兔子	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	C	dustmoths	尘蛾	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	M	otters_setting	水獭掠夺者	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	M	catcoons	浣猫	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	M	perd	火鸡	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	MC	pigs_setting	猪	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	C	lightfliers	球状光虫	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	C	rocky_setting	石虾	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	C	monkey_setting	穴居猴	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	MC	grassgekkos	草壁虎转化	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	C	mushgnome	蘑菇地精	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	C	slurtles_setting	蛞蝓龟	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	C	snurtles	蜗牛龟	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	M	bees_setting	蜜蜂	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	M	butterfly	蝴蝶	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	M	fishschools	鱼群	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	M	birds	鸟	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	MC	moles_setting	鼹鼠	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	生物	M	wobsters	龙虾	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	C	spider_spitter	喷射蜘蛛	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	C	rocky_boss	岩石大师	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	C	itemmimics	拟态蠕虫	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	C	chest_mimics	暴躁箱子	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	M	pirateraids	月亮码头海盗	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	M	wasps	杀人蜂	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	C	spider_hider	洞穴蜘蛛	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	M	walrus_setting	海象	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	M	hound_mounds	猎犬	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	C	bat_boss	猎犬蝙蝠	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	C	spider_dropper	穴居悬蛛	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	M	mosquitos	蚊子	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	MC	spiders_setting	蜘蛛	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	MC	spider_warriors	蜘蛛战士	default	never:无	default:默认
+rule	敌对生物	MC	bats_setting	蝙蝠	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	C	molebats	裸鼹蝠	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	C	nightmarecreatures	遗迹梦魇	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	M	frogs	青蛙	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	M	lureplants	食人花	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	M	cookiecutters	饼干切割机	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	MC	merms	鱼人	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	M	squid	鱿鱼	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	敌对生物	M	sharks	鲨鱼	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	巨兽	M	klaus	克劳斯	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	巨兽	M	sharkboi	大霜鲨	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	巨兽	M	crabking	帝王蟹	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	巨兽	M	eyeofterror	恐怖之眼	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	巨兽	M	daywalker2	拾荒疯猪	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	巨兽	MC	fruitfly	果蝇王	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	巨兽	MC	liefs	树精守卫	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	巨兽	C	daywalker	梦魇疯猪	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	巨兽	M	deciduousmonster	毒桦栗树	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	巨兽	C	toadstool	毒菌蟾蜍	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	巨兽	M	bearger	熊獾	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	巨兽	M	deerclops	独眼巨鹿	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	巨兽	M	antliontribute	蚁狮贡品	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	巨兽	M	beequeen	蜂王	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	巨兽	MC	spiderqueen	蜘蛛女王	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	巨兽	M	malbatross	邪天翁	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	巨兽	M	goosemoose	麋鹿鹅	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	巨兽	M	dragonfly	龙蝇	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	月亮变异	M	mutated_bird_gestalt	亮喙鸟	default	never:无	default:默认
+rule	月亮变异	MC	mutated_birds	变异的鸟	default	never:无	default:默认
+rule	月亮变异	MC	mutated_merm	变异鱼人	default	never:无	default:默认
+rule	月亮变异	M	mutated_hounds	恐怖猎犬	default	never:无	default:默认
+rule	月亮变异	M	mutated_deerclops	晶体独眼巨鹿	default	never:无	default:默认
+rule	月亮变异	M	mutated_buzzard_gestalt	水晶冠秃鹫	default	never:无	default:默认
+rule	月亮变异	M	penguins_moon	永冻企鸥	default	never:无	default:默认
+rule	月亮变异	MC	moon_spider	破碎蜘蛛	default	never:无	rare:很少	default:默认	often:较多	always:大量
+rule	月亮变异	MC	mutated_spiderqueen	破碎蜘蛛洞	default	never:无	default:默认
+rule	月亮变异	M	mutated_bearger	装甲熊獾	default	never:无	default:默认
+rule	月亮变异	M	mutated_warg	附身座狼	default	never:无	default:默认

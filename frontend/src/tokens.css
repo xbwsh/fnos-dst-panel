@@ -1,0 +1,10 @@
+/* Shared by Vue, teleported dialogs and the management shadow tree. */
+:root {
+  --dst-radius-flat: 0;
+  --dst-radius-detail: 4px;
+  --dst-radius-control: 8px;
+  --dst-radius-group: 12px;
+  --dst-radius-surface: 16px;
+  --dst-radius-pill: 9999px;
+  --dst-radius-circle: 50%;
+}

@@ -1,0 +1,5 @@
+{".url":{"dstpanel.Application":{
+  "title":"饥荒联机版开服管理","icon":"images/icon_{0}.png","type":"iframe",
+  "protocol":"","gatewayPrefix":"/app/dstpanel","gatewaySocket":"app.sock",
+  "url":"/app/dstpanel","allUsers":false
+}}}
