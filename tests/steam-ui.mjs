@@ -124,7 +124,7 @@ assert.equal(nodes.fallbackLabel.hidden,true)
 nodes.roomName.value='测试'
 nodes.autoRestart.checked=true
 await nodes.roomForm.onsubmit({preventDefault(){}})
-assert.ok(calls.at(-1)[1].body.startsWith('jitopts\n11111\nauto\n0\n'))
+assert.ok(calls.at(-1)[1].body.startsWith('auto\n0\n'))
 assert.equal(calls.at(-1)[1].body.split('\n').slice(-2).join('\n'),'global\n')
 vm.runInContext('editRoom({id:1,rev:"abc",name:"旧房间",token:true,shared:false})',context)
 assert.equal(nodes.tokenMode.value,'own')
@@ -166,30 +166,28 @@ nodes.runtimeEngine.onchange()
 assert.equal(nodes.fallbackLabel.hidden,false)
 nodes.roomName.value='LuaJIT'
 await nodes.roomForm.onsubmit({preventDefault(){}})
-assert.ok(calls.at(-1)[1].body.startsWith('jitopts\n11111\njit\n0\n'))
+assert.ok(calls.at(-1)[1].body.startsWith('jit\n0\n'))
 nodes.runtimeEngine.value='starvejit'
 nodes.runtimeEngine.onchange()
-assert.equal(nodes.jitOptions.hidden,true)
+assert.equal(nodes.jitOptions,undefined)
 assert.equal(nodes.fallbackLabel.hidden,false)
 await nodes.roomForm.onsubmit({preventDefault(){}})
-assert.ok(calls.at(-1)[1].body.startsWith('jitopts\n11111\nstarvejit\n0\n'))
+assert.ok(calls.at(-1)[1].body.startsWith('starvejit\n0\n'))
 nodes.runtimeEngine.value='jit'
 nodes.runtimeEngine.onchange()
-nodes.jitFork.checked=false
 nodes.jitFallback.checked=false
 await nodes.roomForm.onsubmit({preventDefault(){}})
-assert.ok(calls.at(-1)[1].body.startsWith('jitopts\n11110\nstrict\n0\n'))
+assert.ok(calls.at(-1)[1].body.startsWith('strict\n0\n'))
 vm.runInContext('editRoom({id:1,rev:"abc",name:"已有房间",jit:true,fallback:false,jitOptions:"00101"})',context)
 assert.equal(nodes.runtimeEngine.value,'jit')
 assert.equal(nodes.jitFallback.checked,false)
-assert.equal(nodes.jitCompile.checked,false)
-nodes.jitReset.onclick()
-assert.equal(nodes.jitCompile.checked,true)
+assert.equal(nodes.jitCompile,undefined)
+assert.match(nodes.engineNote.textContent,/引擎默认配置/)
 nodes.runtimeEngine.value='lua'
 nodes.runtimeEngine.onchange()
 assert.equal(nodes.fallbackLabel.hidden,true)
 await nodes.roomForm.onsubmit({preventDefault(){}})
-assert.ok(calls.at(-1)[1].body.startsWith('jitopts\n11111\n1\nabc\n'))
+assert.ok(calls.at(-1)[1].body.startsWith('1\nabc\n'))
 console.log('Engine UI OK')
 const room={id:1,rev:'abc',phase:'running',name:'松林小屋',token:true}
 response={rooms:[room],globalRev:'revision1'}

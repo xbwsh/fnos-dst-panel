@@ -168,11 +168,8 @@ fn link(src: &Path, dst: &Path) -> Result<()> {
 }
 // The release's AfterModMain Lua plugin enables compilation after simulation init.
 // Keep its local mod, executable and writable loader state out of the Steam depot.
-fn overrides(options: &str) -> String {
-    let [jit, hide, incremental, frame, fork] =
-        std::array::from_fn(|i| options.as_bytes()[i] == b'1');
-    format!(" ['luajit'] = {{ enabled = true, configuration_options = {{ LuaVmType = 'jit', EnabledJIT = {jit}, DisableJITWhenServer = false, EnabledGenGC = false, HideGlobalJIT = {hide}, DisableForceFullGC = {incremental}, EnableFrameGC = {frame}, EnableForkSave = {fork} }} }} ")
-}
+// Leave tuning to the installed release, including any future default changes.
+const JIT2_MOD: &str = " ['luajit'] = { enabled = true, configuration_options = {} } ";
 fn runtime_dir(base: &Path, id: u16) -> PathBuf {
     room(&base.join("rooms"), id).join(".jit-runtime")
 }
@@ -266,7 +263,6 @@ fn stage_runtime(plan: &Plan, module: &Path) -> Result<PathBuf> {
     )?;
     disk(symlink(module.parent().ok_or(IO)?, run.join("mods")))?;
     let cfg = room(&plan.root.join("rooms"), plan.id).join("config");
-    let engine = overrides(&super::jit_options(&cfg));
     let dir = room(&plan.root.join("worlds"), plan.id);
     for shard in ["Master", "Caves"] {
         if shard == "Caves" && !plan.caves {
@@ -277,7 +273,7 @@ fn stage_runtime(plan: &Plan, module: &Path) -> Result<PathBuf> {
         private_dir(&run.join(shard))?;
         write(
             run.join(shard).join("modoverrides.lua"),
-            &mods::configured(&cfg, shard, &ids, Some(&engine))?,
+            &mods::configured(&cfg, shard, &ids, Some(JIT2_MOD))?,
         )?;
         mod_link(&cfg, &dir, &run, shard, true)?;
     }
@@ -331,6 +327,10 @@ fn isolated_mod_tree_and_early_failure() {
     )
     .unwrap();
     assert!(handle(&root, Some("workshop\nremove\n123")).is_err());
+    let legacy = room(&root, 1).join("config/.jit-options");
+    assert!(!legacy.exists());
+    write(legacy, "00000").unwrap();
+    assert!(!handle(&root, None).unwrap().contains("jitOptions"));
     let mut plan = prepare(&root, 1).unwrap();
     let ugc = room(&root, 1).join(".ugc");
     assert!(ugc
@@ -371,7 +371,7 @@ fn isolated_mod_tree_and_early_failure() {
                 &room(&root, 1).join("config"),
                 name,
                 &ids(name),
-                Some(&overrides("10100"))
+                Some(" ['luajit'] = { enabled = true, configuration_options = {} } ")
             )
             .unwrap()
         );
@@ -425,6 +425,7 @@ fn isolated_mod_tree_and_early_failure() {
             .map(|(k, v)| (k.to_str().unwrap(), v.unwrap().to_str().unwrap()))
             .collect::<std::collections::HashMap<_, _>>();
         assert_eq!(vars["STARVEJIT_REPORTS"], "0");
+        assert!(!vars.keys().any(|k| k.starts_with("STARVEJIT_DST_")));
         assert!(vars["LD_PRELOAD"].ends_with("/starvejit/engine/libstarvejit_dst.so"));
         assert!(!vars.keys().any(|k| k.starts_with("DS_LUAJIT")));
     }
@@ -515,8 +516,8 @@ fn engine_env(plan: &Plan, name: &str, cmd: &mut Command) {
     if let Some(module) = &plan.module {
         if plan.star {
             cmd.env("LD_PRELOAD", module.join("libstarvejit_dst.so"))
-                .env("STARVEJIT_REPORTS", "0")
-                .env("STARVEJIT_DST_PLUGINS", "0");
+                // Privacy policy is independent of engine tuning.
+                .env("STARVEJIT_REPORTS", "0");
         } else {
             let run = bin.parent().unwrap();
             // v3.4.3 Linux exports its own constructor. Load the pinned real module

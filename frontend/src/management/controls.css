@@ -58,8 +58,6 @@ fieldset input:not([type=checkbox]),fieldset select{border-radius:var(--dst-radi
 :focus-visible{outline:3px solid #69b79e;outline-offset:2px}
 fieldset input[type=checkbox]{accent-color:var(--green);width:16px;height:16px;margin:0}
 fieldset .toggle{display:flex;align-items:center;font-size:13px}
-#jitOptions summary{cursor:pointer}
-#jitOptions .toggle,#jitOptions button{margin-top:10px}
 :is(#jitPanel,#starPanel) .toggle{display:flex;align-items:center;gap:6px}
 :is(#jitPanel,#starPanel) input[type=checkbox]{width:auto}
 .jitSetting{background:#f3f7f4;border-radius:var(--dst-radius-group);padding:12px 14px;display:grid;gap:7px}

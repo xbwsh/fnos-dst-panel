@@ -80,11 +80,6 @@ function viewLog(r){
 }
 el('closeLive').onclick=()=>el('live').close()
 el('live').onclose=()=>{++logSeq;clearTimeout(logTimer);put('output','')}
-const jitFields=['jitCompile','jitHide','jitIncremental','jitFrame','jitFork']
-function loadOptions(bits='11111'){
- jitFields.forEach((id,i)=>el(id).checked=bits[i]==='1')
-}
-el('jitReset').onclick=()=>loadOptions()
 let steamData,scanning=''
 function showUpdates(){
  const d=steamData,g=d?.game,j=engines.jit.data,s=engines.star.data,u=d?.updates||{}
@@ -674,8 +669,6 @@ function editRoom(r){
  el('roomMode').value=r?.mode||'survival'
  el('players').value=String(r?.players||6)
  el('autoRestart').checked=!!r?.auto
- loadOptions(r?.jitOptions)
- el('jitOptions').open=false
  const selector=el('runtimeEngine')
  const saved=r?.starvejit?'starvejit':r?.jit?'jit':'lua'
  refreshChoices(saved)
@@ -683,10 +676,9 @@ function editRoom(r){
  el('jitFallback').checked=r?.fallback!==false
  selector.onchange=()=>{
    const {value}=selector
-   el('jitOptions').hidden=value!=='jit'
    el('fallbackLabel').hidden=value==='lua'
    const installed=(value==='jit'?engines.jit:engines.star).data.installed
-   put('engineNote',value==='lua'?(engines.jit.data.installed&&engines.star.data.installed?'地面和洞穴使用原版 Lua。':'在「安装与更新」安装引擎后即可选择。'):!installed?'组件未安装，请重新安装或选择原版 Lua。':'地面和洞穴共用此引擎。'+(value==='starvejit'?'故障上报已关闭。':''))
+   put('engineNote',value==='lua'?(engines.jit.data.installed&&engines.star.data.installed?'地面和洞穴使用原版 Lua。':'在「安装与更新」安装引擎后即可选择。'):!installed?'组件未安装，请重新安装或选择原版 Lua。':'地面和洞穴均使用引擎默认配置。'+(value==='starvejit'?'故障上报已关闭。':''))
  }
  selector.onchange()
  for(const k of ['caves','pause','pvp'])el(k).checked=r?r[k]:k!=='pvp'
@@ -741,7 +733,7 @@ el('roomForm').onsubmit=async e=>{
    const selected=el('runtimeEngine').value
    const strict=!el('jitFallback').checked
    const engine=selected==='starvejit'?(strict?'starvejit-strict\n':'starvejit\n'):selected==='jit'?(strict?'strict\n':'jit\n'):''
-   const list=await roomsApi(modsPrefix()+worldPrefix()+'jitopts\n'+jitFields.map(id=>el(id).checked?'1':'0').join('')+'\n'+engine+(el('autoRestart').checked?'auto\n':'')+fields.join('\n'))
+   const list=await roomsApi(modsPrefix()+worldPrefix()+engine+(el('autoRestart').checked?'auto\n':'')+fields.join('\n'))
    drawRooms(list)
    closeEditor()
  }catch(err){put('formError',err.message)}

@@ -130,7 +130,7 @@ fn summary(root: &Path, id: u16) -> Result<Option<String>> {
         p.join("cluster_token.txt").is_file()
     };
     Ok(Some(format!(
-        r#"{{"id":{},"rev":{},"name":{},"desc":{},"mode":{},"players":{},"pvp":{},"pause":{},"caves":{},"locked":{},"token":{},"shared":{},"port":{},"auto":{},"jit":{},"starvejit":{},"fallback":{},"jitOptions":{},{},{},{}}}"#,
+        r#"{{"id":{},"rev":{},"name":{},"desc":{},"mode":{},"players":{},"pvp":{},"pause":{},"caves":{},"locked":{},"token":{},"shared":{},"port":{},"auto":{},"jit":{},"starvejit":{},"fallback":{},{},{},{}}}"#,
         id,
         quote(&read(p.join(".revision"))?),
         quote(value("cluster_name")?),
@@ -148,7 +148,6 @@ fn summary(root: &Path, id: u16) -> Result<Option<String>> {
         p.join(".jit").is_file(),
         starvejit(&p),
         !p.join(".strict").is_file(),
-        quote(&jit_options(&p)),
         mods::summary(&p)?,
         runtime::overview(id),
         world::summary(root, id, &p)?
@@ -341,18 +340,8 @@ fn save_global(root: &Path, body: &str) -> Result<()> {
         _ => Err("请粘贴完整令牌，不含空格或换行"),
     }
 }
-const JIT_DEFAULTS: &str = "11111";
-fn valid_options(s: &str) -> bool {
-    s.len() == JIT_DEFAULTS.len() && s.bytes().all(|v| matches!(v, b'0' | b'1'))
-}
 fn starvejit(config: &Path) -> bool {
     fs::read_to_string(config.join(".jit")).is_ok_and(|s| s == "starvejit")
-}
-fn jit_options(config: &Path) -> String {
-    fs::read_to_string(config.join(".jit-options"))
-        .ok()
-        .filter(|v| valid_options(v))
-        .unwrap_or_else(|| JIT_DEFAULTS.into())
 }
 fn save(root: &Path, body: &str) -> Result<()> {
     let (settings, body) = if let Some(rest) = body.strip_prefix("modopts\n") {
@@ -375,14 +364,15 @@ fn save(root: &Path, body: &str) -> Result<()> {
     } else {
         (None, body)
     };
-    let (options, body) = if let Some(rest) = body.strip_prefix("jitopts\n") {
-        let (opts, rest) = rest.split_once('\n').ok_or("缺少引擎选项")?;
-        if !valid_options(opts) {
-            return Err("引擎选项无效");
+    // Older clients still send a five-bit option line. Consume it without applying it.
+    let body = if let Some(rest) = body.strip_prefix("jitopts\n") {
+        let (old, rest) = rest.split_once('\n').ok_or("缺少旧版引擎选项")?;
+        if old.len() != 5 || !old.bytes().all(|b| matches!(b, b'0' | b'1')) {
+            return Err("旧版引擎选项无效");
         }
-        (Some(opts), rest)
+        rest
     } else {
-        (None, body)
+        body
     };
     let star = body.starts_with("starvejit\n") || body.starts_with("starvejit-strict\n");
     let (jit, strict, body) = if let Some(rest) = body.strip_prefix("jit\n") {
@@ -492,10 +482,6 @@ fn save(root: &Path, body: &str) -> Result<()> {
     let ini=format!("[GAMEPLAY]\ngame_mode = {mode}\nmax_players = {players}\npvp = {pvp}\npause_when_empty = {pause}\n\n[NETWORK]\ncluster_name = {name}\ncluster_description = {desc}\ncluster_password = {pass}\ncluster_language = zh\nlan_only_cluster = false\noffline_cluster = false\n\n[MISC]\nconsole_enabled = true\n\n[SHARD]\nshard_enabled = {caves}\nbind_ip = 127.0.0.1\nmaster_ip = 127.0.0.1\nmaster_port = {}\ncluster_key = {key}\n",10887+id);
     write(pending.join("cluster.ini"), &ini)?;
     write(pending.join(".revision"), &generation()?)?;
-    write(
-        pending.join(".jit-options"),
-        options.unwrap_or(&jit_options(&current)),
-    )?;
     if jit {
         write(pending.join(".jit"), if star { "starvejit" } else { "1" })?
     }
