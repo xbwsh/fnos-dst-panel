@@ -518,7 +518,7 @@ echo "Success. Downloaded item $7 to mock"
         );
         wait_mod("cancelled");
         assert!(!base.join("workshop/456").exists());
-        store("workshop\nadd\n789",200);
+        store("workshop\nadd\n789", 200);
         assert!(wait_mod("failed").contains("仅供客户端"));
         assert!(!base.join("workshop/789").exists());
         store("workshop\nadd\n123", 200);

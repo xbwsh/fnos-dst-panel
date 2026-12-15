@@ -47,5 +47,5 @@ defineExpose({ask,dismiss:()=>finish()})
 .panel-confirm::backdrop{background:#0a252599;backdrop-filter:blur(3px)}
 .panel-confirm :deep(.n-dialog){width:100%;box-sizing:border-box}
 .panel-confirm :deep(.n-dialog__action){flex-wrap:wrap}
-#question-body{overflow-wrap:anywhere;line-height:1.75;white-space:pre-line}
+#question-body{max-height:50dvh;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;line-height:1.75;white-space:pre-line}
 </style>

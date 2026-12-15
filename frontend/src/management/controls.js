@@ -392,7 +392,32 @@ function modFields(container,id,fields){
    container.append(grid)
  }
 }
+function missingMods(){
+ const byId=new Map(modLibrary.map(m=>[m.id,m]))
+ const missing=[]
+ for(const side of ['M','C']){
+   const selected=modSelection[side],all=new Set(selected)
+   for(const id of all)for(const dep of byId.get(id)?.requires||[])all.add(dep)
+   for(const id of all)if(!selected.has(id)){
+     const item=byId.get(id)
+     missing.push({side,id,ready:item?.ready,label:(side==='M'?'地面':'洞穴')+' · '+(item?.name||id)+(item?.ready?'':'（请到模组库检查前置）')})
+   }
+ }
+ return missing
+}
+function showMissingMods(){
+ const missing=missingMods()
+ el('modRequirements').hidden=!missing.length
+ put('missingMods',missing.length?'缺少前置 · '+missing.map(m=>m.label).join('、'):'')
+ el('includeMods').hidden=!missing.some(m=>m.ready)
+}
+el('includeMods').onclick=()=>{
+ for(const m of missingMods())if(m.ready)modSelection[m.side].add(m.id)
+ drawMods()
+}
 function modsPrefix(){
+ const missing=missingMods()
+ if(missing.length)throw Error('请在模组设置中补齐前置 · '+missing[0].label)
  const {M,C}=modSelection
  if(!M.size&&!C.size&&!editing?.modsM?.length&&!editing?.modsC?.length)return ''
  const settings={M:Object.fromEntries([...M].filter(id=>modOptions.M[id]).map(id=>[id,modOptions.M[id]])),C:Object.fromEntries([...C].filter(id=>modOptions.C[id]).map(id=>[id,modOptions.C[id]]))}
@@ -403,6 +428,7 @@ el('modSync').onchange=()=>{
  drawMods()
 }
 function drawMods(){
+ showMissingMods()
  const rows=el('modRows'),sync=el('modSync').checked
  const items=new Map(modLibrary.filter(m=>!m.client||modSelection.M.has(m.id)||modSelection.C.has(m.id)).map(m=>[m.id,m]))
  for(const id of [...modSelection.M,...modSelection.C])if(!items.has(id))items.set(id,{id,ready:false})
@@ -446,7 +472,7 @@ function drawMods(){
          boxes[side].checked=box.checked
          if(!ready)boxes[side].disabled=true
        }
-       updateButton();settings.hidden=true;button.textContent='配置'
+       showMissingMods();updateButton();settings.hidden=true;button.textContent='配置'
      }
      label.append(box,text)
      row.append(label)

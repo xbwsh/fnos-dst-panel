@@ -20,6 +20,7 @@ function configure(){
   controls.openMods(target.value)
   router.push('/')
 }
+const libraryError=ref(false)
 const search=ref(''),error=ref(''),busy=ref(false)
 const library=computed<Workshop>(()=>panel.management?.workshop??{steam:false,items:[],job:null})
 const job=computed(()=>library.value.job)
@@ -72,7 +73,7 @@ async function catalog(args:string[],remember=true){
 }
 async function browse(n=1){
   if(loading.value)return
-  loading.value=true;error.value='';summary.value=''
+  loading.value=true;libraryError.value=false;error.value='';summary.value=''
   if(n===1)query.value=term.value.trim()
   try{
     const id=parseId(query.value)
@@ -85,7 +86,7 @@ async function browse(n=1){
   finally{loading.value=false}
 }
 async function scan(){
-  checking.value=true;error.value='';checked.value=false
+  checking.value=true;libraryError.value=true;error.value='';checked.value=false
   const ids=library.value.items.filter(m=>!m.client).map(m=>m.id)
   for(const id of ids)delete records.value[id]
   try{
@@ -94,20 +95,60 @@ async function scan(){
   }catch(e){error.value=(e as Error).message}
   finally{checking.value=false}
 }
+type PlanItem={id:string,name:string,installed:boolean}
+const planning=ref(''),notice=ref('')
+const label=(id:string)=>library.value.items.find(m=>m.id===id)?.name||records.value[id]?.name||id
+async function review(id:string,mode:'add'|'repair'|'update'){
+  const repair=mode==='repair',upgrade=mode==='update'
+  if(clientOnly(id))throw Error(clientNotice)
+  if(mode==='add'&&installed(id))throw Error('模组已在库中，可在模组库检查前置')
+  notice.value=''
+  planning.value=id
+  let plan
+  try{
+    plan=hasKey.value===false?{unavailable:'未配置 Steam Web API Key'}:await catalog(['plan',id],false)
+  }finally{planning.value=''}
+  if(gone)return false
+  if(plan.unavailable){
+    if(repair)throw Error(plan.unavailable+'，无法检查前置模组')
+    const action=upgrade?'更新':'下载'
+    if(!await controls.requestConfirm('未能检查前置模组',plan.unavailable+'。仅'+action+'模组 '+id+' 可能导致缺少前置。请确认来源可信，并手动核对依赖。','仅'+action+'此项')||gone)return false
+    await postRoom(['workshop',mode,id].join('\n'))
+    return true
+  }
+  const list:PlanItem[]=plan.items
+  const main=list.at(-1)
+  if(!main||main.id!==id||!plan.plan)throw Error('前置清单无效，请重试')
+  if(main.installed!==(mode!=='add'))throw Error('模组库已变更，请刷新后重试')
+  const deps=list.slice(0,-1)
+  const missing=deps.filter(m=>!m.installed)
+  const title=missing.length?'需要下载 '+missing.length+' 个前置模组':repair?'前置检查完成':'下载模组'
+  const lines=[(main.name||'工坊模组')+' · '+id,
+    ...deps.map(m=>(m.installed?'已安装':'待下载')+' · '+(m.name||'工坊模组')+'（'+m.id+'）')]
+  if(!deps.length)lines.push('Steam 未列出前置模组。')
+  if(repair&&!missing.length){
+    notice.value=lines.join(' · ')
+  }else if(!upgrade||missing.length){
+    lines.push(upgrade?'先安装缺少的前置，再更新此模组。':'按上列顺序下载，已安装的前置会跳过。不会自动修改房间。')
+    lines.push('请确认信任这些模组的来源，启用后专服会执行其代码。')
+    if(!await controls.requestConfirm(title,lines.join('\n'),missing.length?(upgrade?'补齐并更新':repair?'下载前置':'一起下载'):'开始下载')||gone)return false
+  }
+  await postRoom(['workshop',upgrade?'upgrade':'bundle',plan.plan].join('\n'))
+  return true
+}
 async function update(ids:string[]){
   if(locked.value||updating.value||!await controls.requestConfirm('更新 '+ids.length+' 个模组','请先停止所有房间并备份存档。新文件将供所有引用房间使用，请确认信任模组作者。离开页面会停止排队。','开始更新'))return
-  updating.value=true;stop.value=false;error.value=''
+  updating.value=true;libraryError.value=true;stop.value=false;error.value=''
   try{
     for(const id of ids){
-      if(stop.value)break
-      if(clientOnly(id))throw Error(clientNotice)
-      await postRoom('workshop\nupdate\n'+id)
+      if(stop.value||gone)break
+      if(!await review(id,'update'))return
       while(!gone){
         await delay(1000)
         await panel.refresh()
         if(panel.error)throw Error('刷新失败，已停止后续更新')
         const j=job.value
-        if(j?.id!==id||!j.update)throw Error('任务已更换，已停止后续更新')
+        if(j?.rootId!==id||!j.update)throw Error('任务已更换，已停止后续更新')
         if(j.stage==='done')break
         if(j.stage!=='running')return
       }
@@ -126,9 +167,10 @@ function parseId(raw:string){
   }
   return /^[1-9]\d{0,19}$/.test(id)?id:''
 }
-async function run(action:'add'|'remove'|'cancel',value:string){
+async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
   if(busy.value)return
   error.value=''
+  libraryError.value=action==='remove'||action==='repair'
   busy.value=true
   try{
     if(action==='cancel'){
@@ -139,13 +181,13 @@ async function run(action:'add'|'remove'|'cancel',value:string){
     }else{
       const id=parseId(value)
       if(!id)throw Error('请输入数字 ID 或 Steam 创意工坊物品链接')
-      if(action==='add'){
-        if(clientOnly(id))throw Error(clientNotice)
-        if(library.value.items.some(m=>m.id===id))throw Error('模组已在库中，请到房间配置中启用')
-        if(!await controls.requestConfirm('下载模组 '+id,'启用后，专服会执行模组作者提供的代码。请确认你信任该来源。','开始下载'))return
-      }else if(!await controls.requestConfirm('移除模组 '+id,'将删除此模组的本地文件。下次使用需要重新下载。','移除','error'))return
-      await postRoom(['workshop',action,id].join('\n'))
-      if(action==='add'){search.value='';if(!records.value[id])void catalog(['check',id]).catch(()=>{})}
+      if(action==='remove'){
+        if(!await controls.requestConfirm('移除模组 '+id,'将删除此模组的本地文件。下次使用需要重新下载。','移除','error'))return
+        await postRoom('workshop\nremove\n'+id)
+      }else{
+        if(!await review(id,action))return
+        if(action==='add')search.value=''
+      }
     }
     await panel.refresh()
   }catch(e){error.value=e instanceof Error?e.message:'请求失败，请刷新重试'}
@@ -171,19 +213,20 @@ async function run(action:'add'|'remove'|'cancel',value:string){
     <small v-if="loading" role="status">正在连接 Steam，遇到网络故障会自动重试…</small>
     <small v-else-if="summary">{{summary}}</small>
     <p v-if="panel.management&&!library.steam">需要先到 <RouterLink to="/tools">安装与更新</RouterLink> 安装 SteamCMD。</p>
-    <p v-else>已过滤标记为仅客户端的模组。下载后在模组库选择房间，勾选并保存，下次开服生效。</p>
+    <p v-else>下载前会检查 Steam 声明的前置模组，过滤仅客户端模组。已有模组可在下方检查前置。</p>
+    <p v-if="planning&&!installed(planning)" role="status">正在检查 {{label(planning)}} 的前置模组…</p>
     <div v-if="job" class="task" role="status" :class="{warn:job.stage==='failed'}">
       <div class="flex flex-wrap justify-between items-center gap-2">
-        <span>{{job.id}} · {{job.message}} <template v-if="job.stage==='running'"> · {{job.elapsed}} 秒</template></span>
+        <span><template v-if="job.count>1">{{job.position}} / {{job.count}} · </template>{{job.id}} · {{job.message}} <template v-if="job.stage==='running'"> · {{job.elapsed}} 秒</template></span>
         <NButton v-if="job.control" size="small" :disabled="busy||!job.control.canCancel" @click="run('cancel',job.control.id)">{{job.control.cancelling?'正在取消':'取消下载'}}</NButton>
-        <NButton v-else-if="(job.stage==='failed'||job.stage==='cancelled')&&!clientOnly(job.id)&&!job.message.includes('仅供客户端')" size="small" :disabled="locked" @click="job.update?update([job.id]):run('add',job.id)">重新下载</NButton>
+        <NButton v-else-if="(job.stage==='failed'||job.stage==='cancelled')&&!clientOnly(job.id)&&!job.message.includes('仅供客户端')" size="small" :disabled="locked" @click="job.update?update([job.rootId]):run(installed(job.rootId)?'repair':'add',job.rootId)">重新下载</NButton>
       </div>
       <template v-if="job.stage==='running'">
         <small v-if="job.bytes">已写入 {{size(job.bytes)}} <template v-if="total"> / {{size(total)}} · 约 {{Math.min(99,Math.floor(job.bytes*100/total))}}%</template></small>
         <progress :value="total?Math.min(job.bytes,total):undefined" :max="total||1" aria-label="正在下载"/>
       </template>
     </div>
-    <div v-if="error" class="warn" role="alert">{{error}}</div>
+    <div v-if="error&&!libraryError" class="warn" role="alert">{{error}}</div>
     <template v-if="page">
       <div class="flex items-center flex-wrap gap-3">
         <NButton size="small" :disabled="loading||page<=1" @click="browse(page-1)">上一页</NButton>
@@ -218,16 +261,21 @@ async function run(action:'add'|'remove'|'cancel',value:string){
       </select>
       <NButton type="primary" :disabled="!draft&&!target" @click="configure">{{draft?'继续配置房间模组':'配置房间模组'}}</NButton>
     </div>
+    <p v-if="planning&&installed(planning)" role="status">正在检查 {{label(planning)}} 的前置模组…</p>
+    <p v-if="notice" role="status">{{notice}}</p>
+    <p v-if="error&&libraryError" role="alert" class="warn">{{error}}</p>
     <p v-if="!rows.length">{{library.items.length?'没有匹配的模组':'模组库为空，添加后可在多个房间共用。'}}</p>
     <div v-for="item in rows" :key="item.id" class="mod-row">
       <div>
         <strong>{{item.name||records[item.id]?.name||'工坊模组 '+item.id}}</strong>
         <p>{{[item.id,item.author,item.version,item.bytes!=null?(item.bytes/1048576).toFixed(2)+' MiB':''].filter(Boolean).join(' · ')}}</p>
+        <p v-if="item.requires?.length">前置 · {{item.requires.map(id=>label(id)+(installed(id)?'':'（缺失）')).join('、')}}</p>
         <span v-if="clientOnly(item.id)" class="warn">仅客户端模组，请取消房间引用后移除。</span>
         <span v-else-if="!item.ready" class="warn">文件不完整，请停用后移除并重新下载</span>
       </div>
       <p>{{item.rooms.length?'已引用 · '+item.rooms.join('、'):'未被房间引用'}}</p>
       <small>{{status(item)}}</small>
+      <NButton v-if="item.ready&&!clientOnly(item.id)" size="small" :loading="planning===item.id" :disabled="locked||checking||updating" @click="run('repair',item.id)">检查前置</NButton>
       <NButton v-if="!clientOnly(item.id)" size="small" :disabled="locked||checking||updating" @click="update([item.id])">{{status(item)==='可更新'?'更新':'重新下载'}}</NButton>
       <NButton size="small" :disabled="locked||updating||!!item.rooms.length" @click="run('remove',item.id)">移除</NButton>
     </div>

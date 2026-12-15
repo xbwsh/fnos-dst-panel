@@ -5,6 +5,7 @@ use json::{object, JsonValue as J};
 use reqwest::blocking::Client;
 use std::{io::Write, net::IpAddr, os::unix::fs::OpenOptionsExt, sync::Mutex};
 type R<T> = Result<T, &'static str>;
+pub(crate) mod dependencies;
 const INVALID: &str = "Steam 暂未返回可识别的工坊数据，请稍后重试";
 const API: &str = "api.steampowered.com";
 const LIMIT: usize = 4194304;
@@ -168,11 +169,16 @@ pub fn request(root: &Path, input: &str) -> R<String> {
         .unwrap_or_default()
         .as_nanos() as u64;
     let query = input.to_owned();
+    let base = root.to_owned();
     let generation = GENERATION.load(Ordering::SeqCst);
     thread::Builder::new()
         .spawn(move || {
-            let data = lookup(&query, &cfg, generation)
-                .unwrap_or_else(|e| object! {protocol:1,error:e}.dump());
+            let data = if let Some(item) = query.strip_prefix("plan\n") {
+                dependencies::preview(&base, item, &cfg, generation, id)
+            } else {
+                lookup(&query, &cfg, generation)
+            }
+            .unwrap_or_else(|e| object! {protocol:1,error:e}.dump());
             if let Some(q) = QUERIES.lock().unwrap().iter_mut().find(|q| q.id == id) {
                 q.result = Some(data)
             }
@@ -187,12 +193,14 @@ pub fn request(root: &Path, input: &str) -> R<String> {
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
+    Dependencies,
     Details,
     Search,
 }
 impl Kind {
     fn label(self) -> &'static str {
         match self {
+            Self::Dependencies => "前置模组 API",
             Self::Details => "物品详情 API",
             Self::Search => "关键词 API",
         }
@@ -285,7 +293,7 @@ static SEARCH_POOL: Pool = Pool::new(API);
 impl Kind {
     fn pool(self) -> &'static Pool {
         match self {
-            Self::Details => &API_POOL,
+            Self::Details | Self::Dependencies => &API_POOL,
             Self::Search => &SEARCH_POOL,
         }
     }
@@ -296,6 +304,21 @@ fn build_request(
     query: &str,
     cfg: &Settings,
 ) -> reqwest::blocking::RequestBuilder {
+    if kind == Kind::Dependencies {
+        let mut req = client
+            .get("https://api.steampowered.com/IPublishedFileService/GetDetails/v1/")
+            .query(&[
+                ("key", cfg.key.as_str()),
+                ("includechildren", "true"),
+                ("includetags", "true"),
+                ("language", "6"),
+                ("short_description", "true"),
+            ]);
+        for (index, id) in query.split(',').enumerate() {
+            req = req.query(&[(format!("publishedfileids[{index}]"), id)])
+        }
+        return req;
+    }
     if kind == Kind::Details {
         let ids: Vec<_> = query[6..].split(',').collect();
         let mut form = vec![("itemcount".to_string(), ids.len().to_string())];
@@ -639,6 +662,18 @@ fn network_requests() {
         .query_pairs()
         .any(|(k, v)| k == "excludedtags[0]" && v == "client_only_mod"));
     assert_eq!(services(&cfg).len(), 2);
+    let deps = build_request(&client, Kind::Dependencies, "123,456", &cfg)
+        .build()
+        .unwrap();
+    assert_eq!(deps.url().path(), "/IPublishedFileService/GetDetails/v1/");
+    assert!(deps
+        .url()
+        .query_pairs()
+        .any(|(k, v)| k == "publishedfileids[1]" && v == "456"));
+    assert!(deps
+        .url()
+        .query_pairs()
+        .any(|(k, v)| k == "includechildren" && v == "true"));
     let req = build_request(&client, Kind::Details, "check\n123,456", &cfg)
         .build()
         .unwrap();
@@ -651,6 +686,14 @@ fn network_requests() {
     let data=parse(r#"{"response":{"total":45,"publishedfiledetails":[{"consumer_appid":322330,"publishedfileid":"123","title":"Test"}]}}"#,Kind::Search).unwrap();
     assert_eq!(data["pages"], 2);
     assert_eq!(data["rows"][0]["name"], "Test");
+}
+fn client_tag(item: &J) -> bool {
+    item["tags"].members().any(|v| {
+        v["tag"]
+            .as_str()
+            .or_else(|| v.as_str())
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("client_only_mod"))
+    })
 }
 fn parse(text: &str, kind: Kind) -> R<J> {
     let mut data = json::parse(text).map_err(|_| INVALID)?["response"].take();
@@ -670,6 +713,9 @@ fn parse(text: &str, kind: Kind) -> R<J> {
     if !files.is_array() {
         return Err(INVALID);
     }
+    if kind == Kind::Dependencies {
+        return Ok(object! {files:files});
+    }
     let mut rows = J::new_array();
     let mut client_ids = J::new_array();
     for item in files.members().take(40) {
@@ -686,12 +732,7 @@ fn parse(text: &str, kind: Kind) -> R<J> {
             continue;
         }
         // Keep an explanation for ID lookups even if Steam ignores the exclusion filter.
-        if item["tags"].members().any(|v| {
-            v["tag"]
-                .as_str()
-                .or_else(|| v.as_str())
-                .is_some_and(|s| s.trim().eq_ignore_ascii_case("client_only_mod"))
-        }) {
+        if client_tag(item) {
             let _ = client_ids.push(id);
             continue;
         }

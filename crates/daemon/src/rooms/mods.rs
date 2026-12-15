@@ -164,6 +164,12 @@ pub(super) fn save(
         };
         for id in &ids {
             workshop::ensure_server(base, id)?;
+            if workshop::requirements(base, id)
+                .iter()
+                .any(|dep| !ids.contains(dep))
+            {
+                return Err("已选模组缺少前置，请在模组设置中补齐对应世界的前置模组");
+            }
             if jit && id == "3014076942" && (name == "Master" || caves) {
                 return Err(CONFLICT);
             }
@@ -186,6 +192,7 @@ pub(super) fn action(root: &Path, op: &str) -> Result<()> {
         return Err("请输入正确的创意工坊模组 ID");
     }
     match kind {
+        "bundle" | "upgrade" => workshop::bundle(base, id, kind == "upgrade"),
         "add" => workshop::start(base, id, false),
         "update" => workshop::start(base, id, true),
         "remove" => {
@@ -244,6 +251,12 @@ fn selections_survive_edits_and_are_private_to_each_room() {
         send(&format!("modset\n\n3014076942\njit\n{new}")).unwrap_err(),
         CONFLICT
     );
+    let required = base.join("workshop/123/requires");
+    write(required.clone(), "3014076942").unwrap();
+    assert!(send(&format!("modset\n123\n3014076942\n{new}"))
+        .unwrap_err()
+        .contains("前置"));
+    std::fs::remove_file(required).unwrap();
     let opts = r#"{"M":{"123":{"a":false,"b":1,"c":"quote\""}},"C":{"123":{"a":true}}}"#;
     let response = send(&format!("modopts\n{opts}\nmodset\n123\n123\n{new}")).unwrap();
     assert!(response.contains(r#""modsM":["123"],"modsC":["123"]"#));

@@ -8,6 +8,9 @@ const INVALID: &str = "未取得有效的 UGC 模组，请核对 ID、可见性�
 static JOB: Mutex<Option<Job>> = Mutex::new(None);
 struct Job {
     id: String,
+    root_id: String,
+    position: usize,
+    count: usize,
     stage: &'static str,
     started: Instant,
     bytes: u64,
@@ -196,6 +199,37 @@ fn meta(item: &Path) -> String {
         quote(version)
     )
 }
+pub fn requirements(root: &Path, id: &str) -> Vec<String> {
+    let dir = library(root).join(id);
+    let file = dir.join("requires");
+    if !valid(id)
+        || dir.is_symlink()
+        || !regular(&file)
+        || fs::metadata(&file).map_or(true, |m| m.len() > 1024)
+    {
+        return vec![];
+    }
+    fs::read_to_string(file)
+        .unwrap_or_default()
+        .split(',')
+        .filter(|v| valid(v))
+        .take(40)
+        .map(str::to_owned)
+        .collect()
+}
+fn save_requirements(dir: &Path, ids: &[String]) -> R<()> {
+    let temp = dir.join(".requires-new");
+    if temp.exists() && !temp.is_symlink() {
+        fs::remove_file(&temp).map_err(|_| IO)?
+    }
+    File::options()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .and_then(|mut f| f.write_all(ids.join(",").as_bytes()))
+        .map_err(|_| IO)?;
+    fs::rename(temp, dir.join("requires")).map_err(|_| IO)
+}
 pub fn info(root: &Path) -> String {
     let entries = items(root)
         .into_iter()
@@ -215,7 +249,8 @@ pub fn info(root: &Path) -> String {
                 .filter(|v| digits_only(v))
                 .unwrap_or("");
             format!(
-                r#"{{"id":"{id}","manifest":"{version}","client":{},"ready":{}{m}}}"#,
+                r#"{{"id":"{id}","manifest":"{version}","requires":{},"client":{},"ready":{}{m}}}"#,
+                json::JsonValue::from(requirements(root, &id)).dump(),
                 result == Err(CLIENT_ONLY),
                 result.is_ok() && !m.is_empty()
             )
@@ -232,8 +267,8 @@ pub fn info(root: &Path) -> String {
                 "null".into()
             };
             format!(
-                r#"{{"id":"{}","stage":"{}","elapsed":{},"bytes":{},"update":{},"message":{},"control":{control}}}"#,
-                j.id,
+                r#"{{"id":"{}","rootId":"{}","position":{},"count":{},"stage":"{}","elapsed":{},"bytes":{},"update":{},"message":{},"control":{control}}}"#,
+                j.id,j.root_id,j.position,j.count,
                 j.stage,
                 j.started.elapsed().as_secs(),
                 j.bytes,j.update,quote(j.message)
@@ -299,7 +334,32 @@ fn publish(stage: &Path, target: &Path, update: bool) -> io::Result<()> {
     }
     Ok(())
 }
+use super::catalog::dependencies::{self, Item};
 pub fn start(root: &Path, id: &str, update: bool) -> R<()> {
+    if !valid(id) {
+        return Err("无效模组编号");
+    }
+    let requires = if update {
+        requirements(root, id)
+    } else {
+        vec![]
+    };
+    start_plan(
+        root,
+        vec![Item {
+            id: id.to_owned(),
+            name: String::new(),
+            installed: update,
+            requires,
+        }],
+        update,
+    )
+}
+pub fn bundle(root: &Path, ticket: &str, update: bool) -> R<()> {
+    start_plan(root, dependencies::take(ticket)?, update)
+}
+fn start_plan(root: &Path, plan: Vec<Item>, update: bool) -> R<()> {
+    let id = plan.last().ok_or(INVALID)?.id.as_str();
     if !valid(id) {
         return Err("请输入正确的创意工坊模组 ID");
     }
@@ -328,20 +388,42 @@ pub fn start(root: &Path, id: &str, update: bool) -> R<()> {
     }
     let dir = library(root);
     directory(&dir)?;
-    if update && (!dir.join(id).is_dir() || dir.join(id).is_symlink()) {
+    let mut queue = Vec::new();
+    for item in &plan {
+        let local = dir.join(&item.id);
+        if local.is_symlink() || local.is_dir() != item.installed {
+            return Err("模组库已变化，请重新检查前置或刷新页面");
+        }
+        if !item.installed || update && item.id == id {
+            queue.push(item.clone())
+        } else {
+            ensure_server(root, &item.id)?;
+        }
+    }
+    if update && !plan.last().unwrap().installed {
         return Err("模组不存在");
     }
-    if !update && dir.join(id).exists() {
-        return Err("模组已在库中，请勿重复添加");
+    if items(root).len() + plan.iter().filter(|v| !v.installed).count() > 256 {
+        return Err("模组库空间不足，最多可安装 256 项");
     }
-    if !update && items(root).len() >= 256 {
-        return Err("模组库已达到 256 项上限");
+    // Refresh metadata of already installed dependencies without downloading them again.
+    for item in plan
+        .iter()
+        .filter(|v| v.installed && !(update && v.id == id))
+    {
+        save_requirements(&dir.join(&item.id), &item.requires)?;
+    }
+    if queue.is_empty() {
+        return Ok(());
     }
     let id = id.to_owned();
     let client = root.join(LIVE);
     task::begin("workshop");
     *JOB.lock().unwrap() = Some(Job {
-        id: id.clone(),
+        id: queue[0].id.clone(),
+        root_id: id.clone(),
+        position: 1,
+        count: queue.len(),
         stage: "running",
         started: Instant::now(),
         bytes: 0,
@@ -353,28 +435,24 @@ pub fn start(root: &Path, id: &str, update: bool) -> R<()> {
         .spawn(move || {
             let _guard = guard;
             let stage = dir.join(".download");
-            let result = download(&client, &dir, &stage, &id);
+            let result = download_plan(&client, &dir, &stage, &queue, update);
             let (status, msg) = if !task::seal() || dst_protocol::stopping() {
-                ("cancelled", "下载已取消")
+                ("cancelled", "下载已取消，已完成的前置模组已保留")
             } else if let Err(e) = result {
                 ("failed", e)
-            } else if publish(&stage, &dir.join(&id), update).is_err() {
-                ("failed", IO)
+            } else if update {
+                ("done", "模组已更新，下次开服生效")
             } else {
-                (
-                    "done",
-                    if update {
-                        "模组已更新，下次开服生效"
-                    } else {
-                        "已加入模组库，请在房间配置中启用"
-                    },
-                )
+                ("done", "已加入模组库，请在房间配置中启用")
             };
             if stage.is_dir() && !stage.is_symlink() {
                 let _ = fs::remove_dir_all(stage);
             }
             let mut slot = JOB.lock().unwrap();
             if let Some(j) = slot.as_mut() {
+                if status == "done" {
+                    j.id = id;
+                }
                 j.stage = status;
                 j.message = msg;
             }
@@ -384,6 +462,27 @@ pub fn start(root: &Path, id: &str, update: bool) -> R<()> {
         task::clear();
         *JOB.lock().unwrap() = None;
         return Err("无法创建下载任务");
+    }
+    Ok(())
+}
+fn download_plan(client: &Path, dir: &Path, stage: &Path, queue: &[Item], update: bool) -> R<()> {
+    for (index, item) in queue.iter().enumerate() {
+        if stopping() {
+            return Err("下载已取消");
+        }
+        if let Some(j) = JOB.lock().unwrap().as_mut() {
+            j.id = item.id.clone();
+            j.position = index + 1;
+            j.bytes = 0;
+            j.message = "正在连接 Steam 创意工坊";
+        }
+        download(client, dir, stage, &item.id)?;
+        save_requirements(stage, &item.requires)?;
+        let last = index + 1 == queue.len();
+        if stopping() || last && !task::seal() {
+            return Err("下载已取消");
+        }
+        publish(stage, &dir.join(&item.id), last && update).map_err(|_| IO)?;
     }
     Ok(())
 }
@@ -590,4 +689,75 @@ pub fn stage(root: &Path, dir: &Path, ids: &[String]) -> R<()> {
     }
     let acf=format!("\"AppWorkshop\"\n{{\n\"appid\" \"322330\"\n\"WorkshopItemsInstalled\"\n{{\n{installed}}}\n\"WorkshopItemDetails\"\n{{\n{details}}}\n}}\n");
     fs::write(dir.join(ACF), acf).map_err(|_| IO)
+}
+
+#[test]
+fn download_dependencies_in_order_and_stop_on_failure() {
+    // Run with private fnOS paths and task state, even under parallel cargo test.
+    if std::env::var_os("DST_TEST_QUEUE_CHILD").is_none() {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "steam::workshop::download_dependencies_in_order_and_stop_on_failure",
+                "--nocapture",
+            ])
+            .env(
+                "TRIM_APPDEST",
+                std::env::temp_dir().join(format!("queue-runtime-{}", std::process::id())),
+            )
+            .env("DST_TEST_QUEUE_CHILD", "1")
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!(
+        "queue-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let dir = library(&root);
+    fs::create_dir(&root).unwrap();
+    directory(&dir).unwrap();
+    let script = root.join("steamcmd.sh");
+    fs::write(&script,r#"#!/bin/sh
+set -e
+echo "$7" >> ids
+test "$7" != 666 || exit 1
+w="$2/steamapps/workshop"
+mkdir -p "$w/content/322330/$7"
+echo "name='test'" > "$w/content/322330/$7/modinfo.lua"
+echo "\"AppWorkshop\" { \"appid\" \"322330\" \"WorkshopItemsInstalled\" { \"$7\" { \"manifest\" \"123\" \"size\" \"321\" } } }" > "$w/appworkshop_322330.acf"
+echo "Success. Downloaded item $7 to mock"
+"#).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let item = |id: &str, dep: &str| Item {
+        id: id.into(),
+        name: String::new(),
+        requires: if dep.is_empty() {
+            vec![]
+        } else {
+            vec![dep.into()]
+        },
+        installed: false,
+    };
+    let run = |queue: &[Item]| {
+        task::begin("workshop");
+        let result = download_plan(&root, &dir, &dir.join(".download"), queue, false);
+        task::clear();
+        result
+    };
+    run(&[item("123", ""), item("456", "123")]).unwrap();
+    assert_eq!(requirements(&root, "456"), vec!["123"]);
+    assert!(run(&[item("666", ""), item("999", "666")]).is_err());
+    assert_eq!(
+        fs::read_to_string(root.join("ids")).unwrap(),
+        "123\n456\n666\n"
+    );
+    assert!(!dir.join("999").exists());
+    fs::remove_dir_all(root).unwrap();
 }

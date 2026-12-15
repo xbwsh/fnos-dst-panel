@@ -25,8 +25,8 @@ export interface Benchmark {
 }
 export interface Workshop {
   steam:boolean
-  items:{id:string,manifest?:string,client?:boolean,ready:boolean,name?:string,author?:string,version?:string,bytes?:number}[]
-  job:null|{id:string,bytes:number,update:boolean,stage:'running'|'failed'|'cancelled'|'done',message:string,elapsed:number,control:null|{id:string,canCancel:boolean,cancelling:boolean}}
+  items:{id:string,manifest?:string,requires?:string[],client?:boolean,ready:boolean,name?:string,author?:string,version?:string,bytes?:number}[]
+  job:null|{id:string,rootId:string,position:number,count:number,bytes:number,update:boolean,stage:'running'|'failed'|'cancelled'|'done',message:string,elapsed:number,control:null|{id:string,canCancel:boolean,cancelling:boolean}}
 }
 export interface Room {
   modsM?:string[]
