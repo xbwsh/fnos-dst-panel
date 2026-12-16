@@ -418,6 +418,7 @@ fn start_plan(root: &Path, plan: Vec<Item>, update: bool) -> R<()> {
     }
     let id = id.to_owned();
     let client = root.join(LIVE);
+    let data_root = root.to_path_buf();
     task::begin("workshop");
     *JOB.lock().unwrap() = Some(Job {
         id: queue[0].id.clone(),
@@ -457,6 +458,12 @@ fn start_plan(root: &Path, plan: Vec<Item>, update: bool) -> R<()> {
                 j.message = msg;
             }
             task::clear();
+            drop(slot);
+            drop(_guard);
+            if status == "done" {
+                let ids: Vec<_> = queue.iter().map(|item| item.id.as_str()).collect();
+                catalog::after_install(&data_root, &ids);
+            }
         });
     if spawn.is_err() {
         task::clear();

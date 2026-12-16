@@ -11,7 +11,7 @@ interface Detail{
 }
 const props=defineProps<{
   id:string,name:string,author?:string,image?:string,description?:string,legacy?:boolean,
-  library:Workshop,locked:boolean,query:(args:string[])=>Promise<any>
+  library:Workshop,locked:boolean,query:(args:string[],preview?:(data:any)=>void)=>Promise<any>
 }>()
 const emit=defineEmits<{close:[],download:[id:string],locate:[id:string]}>()
 function escape(){
@@ -45,23 +45,29 @@ watch([()=>props.id,retry],async ([id],_,onCleanup)=>{
   let active=true
   onCleanup(()=>{active=false})
   loading.value=true
-  error.value=notice.value=''
-  detail.value=undefined
-  names.value={}
+  error.value=''
+  if(!retry.value){detail.value=undefined;notice.value='';names.value={}}
+  function show(result:any){
+    if(!active||result.detail?.id!==id)return
+    detail.value=result.detail
+    notice.value=[result.cacheAge!=null?'本地缓存 · '+new Date(Date.now()-result.cacheAge*1000).toLocaleString():'',result.notice,result.ticket?'正在后台刷新':''].filter(Boolean).join(' · ')
+  }
   try{
-    const result=await props.query(['profile',id])
+    const result=await props.query([retry.value?'refresh-profile':'profile',id],show)
     if(!active)return
     if(result.detail?.id!==id)throw Error('未取得此模组的详情')
-    detail.value=result.detail
-    notice.value=result.notice||''
+    show(result)
     const missing=requires.value.filter(dep=>!find(dep)?.name)
     if(missing.length){
-      try{
-        const data=await props.query(['check',missing.slice(0,40).join(',')])
-        if(active)for(const item of data.rows)names.value[item.id]=item.name
-      }catch{/* IDs and workshop links remain available when names cannot be resolved. */}
+      const merge=(data:any)=>{if(active)for(const item of data.rows)names.value[item.id]=item.name}
+      try{merge(await props.query(['library',missing.slice(0,40).join(',')],merge))}catch{/* Keep IDs visible offline. */}
     }
-  }catch(e){if(active)error.value=(e as Error).message}
+  }catch(e){
+    if(active){
+      if(detail.value)notice.value=notice.value.replace('正在后台刷新','')+' 刷新失败，保留上次资料。'
+      else error.value=(e as Error).message
+    }
+  }
   finally{if(active)loading.value=false}
 },{immediate:true})
 </script>
@@ -89,7 +95,9 @@ watch([()=>props.id,retry],async ([id],_,onCleanup)=>{
         </div>
         <div v-if="error" role="alert">{{error}} <NButton size="small" @click="retry++">重试</NButton></div>
         <p v-else-if="loading&&!detail" role="status">正在查询 Steam 工坊…</p>
-        <p v-else-if="notice">{{notice}}</p>
+        <div v-else-if="detail" class="tags"><small>{{notice||'已获取工坊资料'}}</small>
+          <NButton size="small" text type="primary" :disabled="loading" @click="retry++">刷新资料</NButton>
+        </div>
         <dl>
           <div><dt>Steam 评分</dt><dd>{{detail?.score==null?'—':(detail.score*5).toFixed(2)+' / 5'}}</dd></div>
           <div><dt>好评率</dt><dd>{{percent}}</dd></div>

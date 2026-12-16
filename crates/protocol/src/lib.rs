@@ -41,3 +41,17 @@ pub fn request(message: &[u8]) -> io::Result<String> {
     }
     Ok(text)
 }
+
+pub fn cover_type(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if data.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else if data.starts_with(b"GIF89a") || data.starts_with(b"GIF87a") {
+        Some("image/gif")
+    } else {
+        None
+    }
+}

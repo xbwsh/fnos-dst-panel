@@ -290,6 +290,34 @@ fn serve(mut s: UnixStream) -> io::Result<()> {
     if method != "GET" {
         return reply("405 Method Not Allowed", "text/plain", "GET or POST only");
     }
+    if let Some(key) = uri.strip_prefix("/app/dstpanel/cover/") {
+        let missing = || io::Error::from(io::ErrorKind::NotFound);
+        let load = || -> io::Result<Vec<u8>> {
+            if key.len() != 16 || !key.bytes().all(|v| v.is_ascii_hexdigit()) {
+                return Err(missing());
+            }
+            let dir = dst_protocol::data().join("workshop-cache-v1");
+            let file = dir.join(format!("{key}.img"));
+            if dir.is_symlink() || !fs::symlink_metadata(&file)?.is_file() {
+                return Err(missing());
+            }
+            let mut bytes = Vec::new();
+            fs::File::open(file)?
+                .take(2_097_153)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() > 2_097_152 {
+                return Err(missing());
+            }
+            Ok(bytes)
+        };
+        if let Ok(bytes) = load() {
+            if let Some(mime) = dst_protocol::cover_type(&bytes) {
+                write!(writer,"HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nCache-Control: private, max-age=3600\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\n\r\n",bytes.len())?;
+                return writer.write_all(&bytes);
+            }
+        }
+        return reply("404 Not Found", "text/plain", "");
+    }
     if uri == "/app/dstpanel/icon.png" {
         let bytes = include_bytes!("../../../packaging/fnos/ICON_256.PNG");
         write!(writer,"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nCache-Control: private, no-cache\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\n\r\n",bytes.len())?;

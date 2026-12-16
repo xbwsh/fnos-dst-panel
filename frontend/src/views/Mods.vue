@@ -1,8 +1,3 @@
-<script lang="ts">
-// Keep only preview URLs for the open panel. Version checks always use fresh data.
-const coverCache=new Map<string,{url:string,expires:number}>()
-</script>
-
 <script setup lang="ts">
 import {computed,inject,ref,onBeforeUnmount,watch} from 'vue'
 import ModTransfer from './ModTransfer.vue'
@@ -44,7 +39,7 @@ function download(id:string){
   void run('add',id)
 }
 const localDetail=computed(()=>library.value.items.find(m=>m.id===detailId.value))
-const remoteDetail=computed(()=>results.value.find(m=>m.id===detailId.value)??records.value[detailId.value])
+const remoteDetail=computed(()=>results.value.find(m=>m.id===detailId.value)??records.value[detailId.value]??metadata.value[detailId.value])
 const search=ref(''),error=ref(''),busy=ref(false)
 const library=computed<Workshop>(()=>panel.management?.workshop??{steam:false,items:[],job:null})
 const job=computed(()=>library.value.job)
@@ -74,100 +69,121 @@ function routeInfo(data:{source:string,route:string,ms:number,retried:boolean,ca
   const time=data.cacheAge==null?data.ms+' ms':Math.ceil(data.cacheAge/60)+' 分钟内的缓存'
   return [data.source,data.route,time,data.retried&&data.cacheAge==null?'已重试':'',data.notice].filter(Boolean).join(' · ')
 }
+// Display data never populates records, which is reserved for version checks.
+const metadata=ref<Record<string,Remote>>({})
 const covers=ref<Record<string,string>>({})
+const libraryNote=ref('')
 function rememberCover(item:Remote){
-  if(!item.image||!installed(item.id))return
-  covers.value[item.id]=item.image
-  coverCache.set(item.id,{url:item.image,expires:Date.now()+30*60_000})
+  if(!installed(item.id))return
+  metadata.value[item.id]=item
+  if(item.image)covers.value[item.id]=item.image
 }
-function coverFailed(id:string){
-  delete covers.value[id]
-  coverCache.delete(id)
-}
-async function queryWorkshop(args:string[]){
-  const {ticket}=await postRoom(['catalog',...args].join('\n'))
-  const until=Date.now()+119000
-  for(let i=0;!gone&&Date.now()<until;i++){
-    await delay(i<6?500:1200)
-    const data=await postRoom('catalog\npoll\n'+ticket)
-    if(data.pending)continue
-    if(gone)throw Error('页面已关闭')
+function coverFailed(id:string){delete covers.value[id]}
+type Preview=(data:any)=>void
+async function queryWorkshop(args:string[],preview?:Preview){
+  const first=await postRoom(['catalog',...args].join('\n'))
+  const accept=(data:any)=>{
     for(const item of data.rows??[])rememberCover(item)
     return data
   }
+  if(!first.ticket)return accept(first)
+  if(first.cacheAge!=null)preview?.(accept(first))
+  const until=Date.now()+119000
+  for(let i=0;!gone&&Date.now()<until;i++){
+    await delay(i<6?500:1200)
+    if(gone)break
+    const data=await postRoom('catalog\npoll\n'+first.ticket)
+    if(!data.pending)return accept(data)
+  }
   throw Error('查询超时，请重试')
 }
-async function catalog(args:string[],remember=true){
-    const data=await queryWorkshop(args)
-    for(const id of data.clientIds??[])clientIds.value.add(id)
-    if(remember&&data.cacheAge==null)for(const item of data.rows){
-      clientIds.value.delete(item.id)
-      records.value[item.id]=item
-    }
-    return data
+async function catalog(args:string[],remember=true,preview?:Preview){
+  const data=await queryWorkshop(args,preview)
+  for(const id of data.clientIds??[])clientIds.value.add(id)
+  if(remember&&args[0]==='check'&&data.cacheAge==null)for(const item of data.rows){
+    clientIds.value.delete(item.id)
+    records.value[item.id]=item
+  }
+  return data
 }
-// Background previews must not change update badges or interrupt foreground actions.
-let fetchingCovers=false
-const queued=new Set<string>()
-async function loadCovers(){
-  if(fetchingCovers)return
-  fetchingCovers=true
+
+// Fetch local summaries only when the library is visible. The daemon narrows
+// each batch to missing/expired IDs before going online.
+const seen=new Map<string,string>()
+let loadingLibrary=false
+async function hydrate(){
+  if(loadingLibrary||tab.value!=='library')return
+  loadingLibrary=true
+  let failed=false,oldest=0
+  const missing:string[]=[]
+  const visible=new Set(library.value.items.map(m=>m.id))
+  for(const id of seen.keys())if(!visible.has(id)){
+    seen.delete(id);delete metadata.value[id];delete covers.value[id];delete records.value[id]
+  }
   try{
-    while(!gone&&queued.size){
-      const ids=Array.from(queued).slice(0,40)
-      for(const id of ids)queued.delete(id)
-      try{await queryWorkshop(['check',ids.join(',')])}
-      catch{break} // Offline libraries remain usable with placeholders.
+    while(!gone&&tab.value==='library'){
+      const batch=library.value.items.filter(m=>seen.get(m.id)!==(m.manifest||'')).slice(0,40)
+      if(!batch.length)break
+      for(const m of batch)seen.set(m.id,m.manifest||'')
+      try{
+        const local=await queryWorkshop(['local',batch.map(m=>m.id).join(',')])
+        oldest=Math.max(oldest,local.cacheAge||0)
+        missing.push(...(local.missing||[]))
+      }catch{failed=true}
     }
-  }finally{fetchingCovers=false}
+    // Finish local reads before waiting on any Steam request.
+    if(missing.length)libraryNote.value='正在后台同步 '+missing.length+' 个模组的工坊资料…'
+    while(!gone&&tab.value==='library'&&missing.length){
+      const ids=missing.splice(0,40)
+      try{
+        const result=await queryWorkshop(['library',ids.join(',')])
+        if(result.notice||result.rows.length<ids.length)failed=true
+      }catch{failed=true}
+    }
+    for(const id of missing)seen.delete(id)
+    if(failed)libraryNote.value='部分工坊资料暂时无法刷新，仍可使用本地模组。'
+    else if(oldest)libraryNote.value='工坊资料来自本地缓存 · 最早读取的记录同步于 '+new Date(Date.now()-oldest*1000).toLocaleString()
+    else libraryNote.value=''
+  }finally{
+    loadingLibrary=false
+    if(!gone&&tab.value==='library'&&library.value.items.some(m=>seen.get(m.id)!==(m.manifest||'')))void hydrate()
+  }
 }
-watch(()=>library.value.items.map(m=>m.id).join(','),(_,previous)=>{
-  const known=new Set(previous?.split(','))
-  const ids=new Set(library.value.items.map(m=>m.id))
-  for(const id of coverCache.keys())if(!ids.has(id))coverCache.delete(id)
-  for(const id of known)if(!ids.has(id)){
-    queued.delete(id)
-    delete covers.value[id]
-  }
-  for(const id of ids){
-    if(known.has(id))continue
-    const cached=coverCache.get(id)
-    if(cached)covers.value[id]=cached.url
-    if(!cached||cached.expires<=Date.now()){
-      const record=records.value[id]
-      if(record?.image)rememberCover(record)
-      else queued.add(id)
-    }
-  }
-  void loadCovers()
-},{immediate:true})
-let browsed=false
+watch([tab,()=>library.value.items.map(m=>m.id+':'+m.manifest).join(',')],()=>void hydrate(),{immediate:true})
+const refreshTimer=setInterval(()=>{if(!document.hidden&&tab.value==='library'){seen.clear();void hydrate()}},15*60_000)
+onBeforeUnmount(()=>clearInterval(refreshTimer))
+let browsed=false,sequence=0
 const trending=ref(false)
 watch([tab,hasKey],([view,key])=>{
   if(view==='workshop'&&key&&!browsed&&!term.value.trim())void browse(1,true)
 },{immediate:true})
 async function browse(n=1,automatic=false){
   if(loading.value)return
+  const attempt=++sequence
   browsed=true
   trending.value=automatic
   loading.value=!automatic
   error.value='';summary.value=''
   if(n===1)query.value=term.value.trim()
+  let painted=false
+  function show(data:any){
+    if(gone||attempt!==sequence)return
+    painted=true
+    summary.value=routeInfo(data)+(data.ticket?' · 正在后台刷新':'')
+    results.value=data.rows.filter((m:Remote)=>!clientOnly(m.id));page.value=n;pages.value=data.pages
+    loading.value=trending.value=false
+  }
   try{
     const id=parseId(query.value)
     if(!id&&hasKey.value===false)return
-    const data=await catalog(id?['check',id]:[sort.value,String(n),query.value])
-    if(automatic&&!trending.value)return // Manual search supersedes the first page.
+    const data=await catalog(id?['check',id]:[sort.value,String(n),query.value],true,show)
     if(id&&clientOnly(id))throw Error(clientNotice)
-    summary.value=routeInfo(data)
-    results.value=data.rows.filter((m:Remote)=>!clientOnly(m.id));page.value=n;pages.value=data.pages
+    show(data)
   }catch(e){
-    if(automatic&&!trending.value)return
-    error.value=(e as Error).message;page.value=0;results.value=[]
-  }finally{
-    if(automatic)trending.value=false
-    else loading.value=false
-  }
+    if(gone||attempt!==sequence)return
+    if(painted)summary.value=summary.value.replace('正在后台刷新','刷新失败，保留缓存结果')
+    else{error.value=(e as Error).message;page.value=0;results.value=[]}
+  }finally{if(attempt===sequence)loading.value=trending.value=false}
 }
 async function scan(){
   checking.value=true;error.value='';checked.value=false
@@ -175,13 +191,13 @@ async function scan(){
   for(const id of ids)delete records.value[id]
   try{
     for(let i=0;i<ids.length;i+=40)await catalog(['check',ids.slice(i,i+40).join(',')])
-    checked.value=true
+    checked.value=true;libraryNote.value="工坊版本已检查 · "+new Date().toLocaleString()
   }catch(e){error.value=(e as Error).message}
   finally{checking.value=false}
 }
 type PlanItem={id:string,name:string,installed:boolean}
 const planning=ref(''),notice=ref('')
-const label=(id:string)=>library.value.items.find(m=>m.id===id)?.name||records.value[id]?.name||id
+const label=(id:string)=>library.value.items.find(m=>m.id===id)?.name||metadata.value[id]?.name||records.value[id]?.name||id
 const currentRoom=computed(()=>panel.rooms.find(r=>r.id===roomId.value))
 watch(currentRoom,room=>{
   if(!draft&&!room)roomId.value=panel.rooms[0]?.id
@@ -215,7 +231,7 @@ const inventory=computed(()=>library.value.items.map(m=>{
 }))
 const counts=computed(()=>categories.map(([key,text])=>({key,text,count:inventory.value.filter(m=>m.flags[key]).length})))
 const rows=computed(()=>inventory.value.filter(m=>m.flags[filter.value]&&
-  [m.id,m.name,m.author,records.value[m.id]?.name,records.value[m.id]?.author].join(' ').toLowerCase().includes(search.value.trim().toLowerCase())))
+  [m.id,m.name,m.author,metadata.value[m.id]?.name,metadata.value[m.id]?.author,records.value[m.id]?.name,records.value[m.id]?.author].join(' ').toLowerCase().includes(search.value.trim().toLowerCase())))
 const selected=computed(()=>rows.value.filter(m=>picked.value.has(m.id)))
 const selectedIds=computed(()=>selected.value.map(m=>m.id))
 const upgrades=computed(()=>selected.value.filter(m=>m.flags.updates).map(m=>m.id))
@@ -477,6 +493,7 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
       <NButton v-if="library.items.length" :loading="checking" :disabled="locked||updating" @click="scan">检查更新</NButton>
       <NButton v-if="pending.length" type="primary" :disabled="working" @click="update(pending.map(m=>m.id))">更新全部 · {{pending.length}}</NButton>
     </div>
+    <small v-if="libraryNote">{{libraryNote}}</small>
     <div v-if="draft||panel.rooms.length" class="room-context">
       <span>{{draft?'编辑草稿':'当前房间'}}</span>
       <strong v-if="draft">{{draftRoom?.name}}</strong>
@@ -518,8 +535,8 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
           <Puzzle v-else :size="26" :stroke-width="1.6"/>
         </button>
         <div>
-          <button type="button" class="mod-name" @click="detailId=item.id"><strong>{{item.name||records[item.id]?.name||'工坊模组 '+item.id}}</strong></button>
-          <p>{{[item.id,item.author,item.version,item.bytes!=null?(item.bytes/1048576).toFixed(2)+' MiB':''].filter(Boolean).join(' · ')}}</p>
+          <button type="button" class="mod-name" @click="detailId=item.id"><strong>{{item.name||metadata[item.id]?.name||records[item.id]?.name||'工坊模组 '+item.id}}</strong></button>
+          <p>{{[item.id,item.author||metadata[item.id]?.author,item.version,item.bytes!=null?(item.bytes/1048576).toFixed(2)+' MiB':''].filter(Boolean).join(' · ')}}</p>
           <p v-if="item.requires?.length">前置 · {{item.requires.map(id=>label(id)+(installed(id)?'':'（缺失）')).join('、')}}</p>
           <span v-if="item.missing.length" class="warn">前置缺失或不可用 · {{item.missing.map(label).join('、')}}</span>
           <span v-if="item.inactive.length" class="warn">前置未启用 · {{item.inactive.map(label).join('、')}}</span>

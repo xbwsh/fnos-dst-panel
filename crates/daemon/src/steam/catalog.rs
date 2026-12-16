@@ -5,6 +5,7 @@ use json::{object, JsonValue as J};
 use reqwest::blocking::Client;
 use std::{io::Write, net::IpAddr, os::unix::fs::OpenOptionsExt, sync::Mutex};
 type R<T> = Result<T, &'static str>;
+mod cache;
 pub(crate) mod dependencies;
 mod profile;
 const INVALID: &str = "Steam 暂未返回可识别的工坊数据，请稍后重试";
@@ -152,18 +153,13 @@ impl Settings {
     }
 }
 struct Query {
+    shared: Option<(u64, String)>,
     id: u64,
     result: Option<String>,
     at: Instant,
 }
 static QUERIES: Mutex<Vec<Query>> = Mutex::new(Vec::new());
-struct Cached {
-    key: String,
-    data: String,
-    at: Instant,
-}
-static CACHE: Mutex<Vec<Cached>> = Mutex::new(Vec::new());
-
+static CLIENTS: Mutex<Vec<(u64, Option<IpAddr>, Instant, Client)>> = Mutex::new(Vec::new());
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 use std::sync::atomic::Ordering;
 pub fn request(root: &Path, input: &str) -> R<String> {
@@ -175,7 +171,11 @@ pub fn request(root: &Path, input: &str) -> R<String> {
             .position(|q| q.id.to_string() == id)
             .ok_or("查询已过期，请重试")?;
         if all[pos].result.is_some() {
-            return Ok(all.swap_remove(pos).result.unwrap());
+            return Ok(if all[pos].shared.is_some() {
+                all[pos].result.clone().unwrap()
+            } else {
+                all.swap_remove(pos).result.unwrap()
+            });
         }
         return Ok(r#"{"protocol":1,"pending":true}"#.into());
     }
@@ -197,7 +197,7 @@ pub fn request(root: &Path, input: &str) -> R<String> {
         cfg.configure(text)?;
         cfg.save(root).map_err(|_| "无法保存网络配置")?;
         let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-        CACHE.lock().unwrap().clear();
+        CLIENTS.lock().unwrap().clear();
         API_POOL.reset(generation);
         SEARCH_POOL.reset(generation);
         *HEALTH.lock().unwrap() = Health {
@@ -210,7 +210,55 @@ pub fn request(root: &Path, input: &str) -> R<String> {
             snapshot(&cfg)
         });
     }
-    if all.iter().filter(|q| q.result.is_none()).count() >= 4 {
+    let generation = GENERATION.load(Ordering::SeqCst);
+    let preview = cache::prepare(root, input, &cfg)?;
+    let shared = preview.as_ref().map(|p| (generation, p.work.clone()));
+    let mut immediate = object! {protocol:1};
+    let mut hit = false;
+    let work = if let Some(p) = preview {
+        if let Some(mut data) = p.data {
+            cache::present(
+                root,
+                &mut data,
+                input.starts_with("library\n") || input.starts_with("local\n"),
+            );
+            if p.fresh {
+                return Ok(data.dump());
+            }
+            immediate = data;
+            hit = true;
+        }
+        if let Some(q) = all
+            .iter()
+            .find(|q| q.shared == shared && q.result.is_none())
+        {
+            immediate["ticket"] = q.id.to_string().into();
+            return Ok(immediate.dump());
+        }
+        if let Some(q) = all.iter().rev().find(|q| {
+            q.shared == shared
+                && q.result
+                    .as_ref()
+                    .is_some_and(|s| s.starts_with("{\"protocol\":1,\"error\":"))
+                && q.at.elapsed().as_secs() < 60
+        }) {
+            if hit {
+                immediate["notice"] = "暂时无法刷新，显示本地缓存".into();
+                return Ok(immediate.dump());
+            }
+            return Ok(q.result.clone().unwrap());
+        }
+        p.work
+    } else {
+        input.to_owned()
+    };
+    if all.iter().filter(|q| q.result.is_none()).count()
+        >= if work.starts_with("library\n") { 2 } else { 4 }
+    {
+        if hit {
+            immediate["notice"] = "查询繁忙，显示本地缓存".into();
+            return Ok(immediate.dump());
+        }
         return Err("查询繁忙，请稍后重试");
     }
     if all.len() >= 24 {
@@ -233,27 +281,47 @@ pub fn request(root: &Path, input: &str) -> R<String> {
     } else {
         false
     };
-    let query = if testing {
-        String::new()
-    } else {
-        input.to_owned()
-    };
+    let query = if testing { String::new() } else { work };
     let base = root.to_owned();
-    let generation = GENERATION.load(Ordering::SeqCst);
     thread::Builder::new()
         .spawn(move || {
             let data = if testing {
                 let start = Instant::now();
-                execute(Kind::Details, "check\n3014076942", &cfg, None)
+                execute(Kind::Details, "check\n3014076942", &cfg, None, None)
                     .map(|_| object! {protocol:1,ms:start.elapsed().as_millis() as u64}.dump())
                     .map_err(|e| e.message)
-            } else if let Some(item) = query.strip_prefix("profile\n") {
+            } else if let Some(item) = query
+                .strip_prefix("profile\n")
+                .or_else(|| query.strip_prefix("refresh-profile\n"))
+            {
                 profile::load(item, &cfg, generation)
             } else if let Some(item) = query.strip_prefix("plan\n") {
                 dependencies::preview(&base, item, &cfg, generation, id)
             } else {
-                lookup(&query, &cfg, generation)
+                if let Some(ids) = query.strip_prefix("library\n") {
+                    lookup(&format!("check\n{ids}"), &cfg, generation)
+                } else {
+                    lookup(&query, &cfg, generation)
+                }
             }
+            .map(|text| {
+                if testing
+                    || query.starts_with("plan\n")
+                    || generation != GENERATION.load(Ordering::SeqCst)
+                {
+                    return text;
+                }
+                let Ok(mut data) = json::parse(&text) else {
+                    return text;
+                };
+                cache::store(
+                    &base,
+                    query.strip_prefix("refresh-").unwrap_or(&query),
+                    &data,
+                );
+                cache::present(&base, &mut data, query.starts_with("library\n"));
+                data.dump()
+            })
             .unwrap_or_else(|e| object! {protocol:1,error:e}.dump());
             if let Some(q) = QUERIES.lock().unwrap().iter_mut().find(|q| q.id == id) {
                 q.result = Some(data)
@@ -261,11 +329,13 @@ pub fn request(root: &Path, input: &str) -> R<String> {
         })
         .map_err(|_| "无法启动工坊查询线程")?;
     all.push(Query {
+        shared,
         id,
         result: None,
         at: Instant::now(),
     });
-    Ok(object! {protocol:1,ticket:id.to_string()}.dump())
+    immediate["ticket"] = id.to_string().into();
+    Ok(immediate.dump())
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -316,55 +386,7 @@ fn lookup(input: &str, cfg: &Settings, generation: u64) -> Result<String, String
     if kind == Kind::Search && cfg.key.is_empty() {
         return Err("请先在「网络设置与诊断」配置 Steam Web API Key，再搜索名称或查看排行".into());
     }
-    let cacheable = probe.is_none() && kind != Kind::Details;
-    let cached = if cacheable {
-        CACHE
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|c| c.key == query && c.at.elapsed().as_secs() < 3600)
-            .map(|c| (c.at.elapsed().as_secs(), c.data.clone()))
-    } else {
-        None
-    };
-    if let Some((age, data)) = &cached {
-        if *age < 180 {
-            return Ok(mark_cache(data, *age, ""));
-        }
-    }
-    let data = fetch(kind, query, cfg, probe.is_some(), generation);
-    match data {
-        Ok(v) => {
-            let result = v.dump();
-            if cacheable && !v["rows"].is_empty() {
-                let mut cache = CACHE.lock().unwrap();
-                if generation == GENERATION.load(Ordering::SeqCst) {
-                    cache.retain(|c| c.key != query);
-                    if cache.len() >= 32 {
-                        cache.remove(0);
-                    }
-                    cache.push(Cached {
-                        key: query.into(),
-                        data: result.clone(),
-                        at: Instant::now(),
-                    })
-                }
-            }
-            Ok(result)
-        }
-        Err(err) => match cached {
-            Some((age, v)) => Ok(mark_cache(&v, age, &err)),
-            None => Err(err),
-        },
-    }
-}
-fn mark_cache(text: &str, age: u64, reason: &str) -> String {
-    let mut data = json::parse(text).unwrap_or(J::Null);
-    data["cacheAge"] = age.into();
-    if !reason.is_empty() {
-        data["notice"] = format!("{reason}，正在展示历史结果").into()
-    }
-    data.dump()
+    fetch(kind, query, cfg, probe.is_some(), generation).map(|data| data.dump())
 }
 static API_POOL: Pool = Pool::new(API);
 static SEARCH_POOL: Pool = Pool::new(API);
@@ -472,15 +494,40 @@ fn status_error(http: u16) -> Failure {
         penalize: false,
     }
 }
-fn execute(kind: Kind, query: &str, cfg: &Settings, node: Option<IpAddr>) -> Result<J, Failure> {
+fn pooled(cfg: &Settings, node: Option<IpAddr>, generation: Option<u64>) -> R<Client> {
+    if let Some(g) = generation {
+        let mut clients = CLIENTS.lock().unwrap();
+        clients.retain(|(old, _, at, _)| *old == g && at.elapsed().as_secs() < 600);
+        if let Some((_, _, _, client)) = clients.iter().find(|(_, ip, _, _)| *ip == node) {
+            return Ok(client.clone());
+        }
+    }
     let client = network::client(
         API,
         node,
         &cfg.proxy,
         (!cfg.user.is_empty()).then_some((&cfg.user, &cfg.password)),
         14,
-    )
-    .map_err(fail)?;
+    )?;
+    if let Some(g) = generation {
+        let mut clients = CLIENTS.lock().unwrap();
+        if g == GENERATION.load(Ordering::SeqCst) {
+            if clients.len() >= 8 {
+                clients.remove(0);
+            }
+            clients.push((g, node, Instant::now(), client.clone()));
+        }
+    }
+    Ok(client)
+}
+fn execute(
+    kind: Kind,
+    query: &str,
+    cfg: &Settings,
+    node: Option<IpAddr>,
+    generation: Option<u64>,
+) -> Result<J, Failure> {
+    let client = pooled(cfg, node, generation).map_err(fail)?;
     let response = build_request(&client, kind, query, cfg)
         .send()
         .map_err(|e| fail(network::classify(e)))?;
@@ -565,7 +612,7 @@ fn fetch(
             return Err("设置或运行状态已变更".into());
         }
         let start = Instant::now();
-        let result = execute(kind, query, cfg, ip);
+        let result = execute(kind, query, cfg, ip, (!probe).then_some(generation));
         let elapsed = start.elapsed().as_millis() as u64;
         match result {
             Ok(mut data) => {
@@ -677,11 +724,26 @@ fn check_all(cfg: Settings, generation: u64) -> R<()> {
     }
     Ok(())
 }
+pub(super) fn after_install(root: &Path, ids: &[&str]) {
+    if dst_protocol::stopping() || ids.is_empty() {
+        return;
+    }
+    for id in ids {
+        cache::expire(root, id)
+    }
+    // The daemon owns this work even if the initiating browser is closed.
+    let _ = request(root, &format!("library\n{}", ids.join(",")));
+    if let Some(main) = ids.last() {
+        let _ = request(root, &format!("profile\n{main}"));
+    }
+}
 pub fn schedule(root: PathBuf) {
+    cache::start(root.clone());
     let _ = thread::Builder::new()
         .name("network-timer".into())
         .spawn(move || {
             let boot = Instant::now();
+            let mut cleanup = None;
             loop {
                 thread::sleep(Duration::from_secs(30));
                 if dst_protocol::stopping() {
@@ -691,6 +753,10 @@ pub fn schedule(root: PathBuf) {
                 let Ok(cfg) = Settings::load(&root) else {
                     continue;
                 };
+                if cleanup.is_none_or(|at: Instant| at.elapsed().as_secs() >= 300) {
+                    cache::prune(&root);
+                    cleanup = Some(Instant::now())
+                }
                 let interval = cfg.policy.interval;
                 if interval != 0
                     && HEALTH
