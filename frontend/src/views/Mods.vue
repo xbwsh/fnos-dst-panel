@@ -434,7 +434,6 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
     <small v-if="trending" role="status">正在加载热门模组…</small>
     <small v-else-if="!loading && summary">{{summary}}</small>
     <p v-if="panel.management&&!library.steam">需要先到 <RouterLink to="/tools">安装与更新</RouterLink> 安装 SteamCMD。</p>
-    <p v-else>下载前会检查 Steam 声明的前置模组，过滤仅客户端模组。点击封面或名称查看详情。</p>
     <template v-if="page">
       <p v-if="!results.length">没有找到匹配的饥荒联机版模组。</p>
       <div class="catalog">
