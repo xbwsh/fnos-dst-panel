@@ -304,7 +304,7 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
       </div>
     </template>
   </article>
-  <article class="workshop">
+  <article class="workshop mod-library">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2>模组库 · {{library.items.length}}</h2>
       <NButton v-if="library.items.length" :loading="checking" :disabled="locked||updating" @click="scan">检查更新</NButton>
@@ -328,34 +328,52 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
           <Puzzle v-else :size="26" :stroke-width="1.6"/>
         </span>
         <div>
-        <strong>{{item.name||records[item.id]?.name||'工坊模组 '+item.id}}</strong>
-        <p>{{[item.id,item.author,item.version,item.bytes!=null?(item.bytes/1048576).toFixed(2)+' MiB':''].filter(Boolean).join(' · ')}}</p>
-        <p v-if="item.requires?.length">前置 · {{item.requires.map(id=>label(id)+(installed(id)?'':'（缺失）')).join('、')}}</p>
-        <span v-if="clientOnly(item.id)" class="warn">仅客户端模组，请取消房间引用后移除。</span>
-        <span v-else-if="!item.ready" class="warn">文件不完整，请停用后移除并重新下载</span>
+          <strong>{{item.name||records[item.id]?.name||'工坊模组 '+item.id}}</strong>
+          <p>{{[item.id,item.author,item.version,item.bytes!=null?(item.bytes/1048576).toFixed(2)+' MiB':''].filter(Boolean).join(' · ')}}</p>
+          <p v-if="item.requires?.length">前置 · {{item.requires.map(id=>label(id)+(installed(id)?'':'（缺失）')).join('、')}}</p>
+          <span v-if="clientOnly(item.id)" class="warn">仅客户端模组，请取消房间引用后移除。</span>
+          <span v-else-if="!item.ready" class="warn">文件不完整，请停用后移除并重新下载</span>
         </div>
       </div>
-      <p>{{item.rooms.length?'已引用 · '+item.rooms.join('、'):'未被房间引用'}}</p>
-      <small>{{status(item)}}</small>
-      <NButton v-if="item.ready&&!clientOnly(item.id)" size="small" :loading="planning===item.id" :disabled="locked||checking||updating" @click="run('repair',item.id)">检查前置</NButton>
-      <NButton v-if="!clientOnly(item.id)" size="small" :disabled="locked||checking||updating" @click="update([item.id])">{{status(item)==='可更新'?'更新':'重新下载'}}</NButton>
-      <NButton size="small" :disabled="locked||updating||!!item.rooms.length" @click="run('remove',item.id)">移除</NButton>
+      <span class="mod-usage">{{item.rooms.length?'已引用 · '+item.rooms.join('、'):'未被房间引用'}}</span>
+      <small class="mod-status">{{status(item)}}</small>
+      <div class="mod-actions">
+        <NButton v-if="item.ready&&!clientOnly(item.id)" class="check-requires" size="small" :loading="planning===item.id" :disabled="locked||checking||updating" @click="run('repair',item.id)">检查前置</NButton>
+        <NButton v-if="!clientOnly(item.id)" size="small" :disabled="locked||checking||updating" @click="update([item.id])">{{status(item)==='可更新'?'更新':'重新下载'}}</NButton>
+        <NButton size="small" :disabled="locked||updating||!!item.rooms.length" @click="run('remove',item.id)">移除</NButton>
+      </div>
     </div>
   </article>
 </template>
 
 <style scoped>
 .workshop{display:grid;gap:16px;margin-bottom:18px;overflow-wrap:anywhere}
-form,.mod-row{display:flex;gap:12px;align-items:center}
+form{display:flex;gap:12px;align-items:center}
 form .n-input{min-width:0;flex:1}
 .filter-mods{width:min(100%,260px)}
-.mod-row{flex-wrap:wrap;border-top:1px solid var(--line);padding-top:16px}
-.mod-identity{display:flex;align-items:center;gap:14px;flex:1 1 340px;min-width:0}
+.mod-library{container-type:inline-size;grid-template-columns:minmax(0,1fr)}
+.mod-row{display:grid;grid-template-columns:minmax(0,1fr) clamp(120px,18%,240px) 78px 260px;align-items:center;gap:12px;border-top:1px solid var(--line);padding-top:16px}
+.mod-usage,.mod-status{color:var(--sub);font-size:14px;line-height:22px}
+.mod-usage{text-align:right}
+.mod-status{text-align:center}
+.mod-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:12px}
+.mod-actions .n-button:not(:last-child){min-width:80px}
+.mod-actions .n-button.check-requires{min-width:104px}
+@container (max-width:800px){
+  .mod-row{grid-template-columns:minmax(0,1fr) 78px 260px}
+  .mod-identity{grid-column:1/-1}
+  .mod-usage{text-align:left}
+}
+@container (max-width:500px){
+  .mod-row{grid-template-columns:minmax(0,1fr) auto;gap:8px}
+  .mod-actions{grid-column:1/-1;gap:8px}
+}
+.mod-identity{display:flex;align-items:center;gap:14px;min-width:0}
 .mod-identity>div{min-width:0;display:grid;gap:4px}
 .mod-identity p{margin:0}
 .mod-cover{flex:none;display:grid;place-items:center;width:72px;height:72px;overflow:hidden;background:var(--bg);color:var(--sub);border-radius:var(--dst-radius-detail);outline:1px solid var(--line);outline-offset:-1px}
 .mod-cover img{width:100%;height:100%;object-fit:cover}
-@media(max-width:560px){.mod-cover{width:56px;height:56px}.mod-identity{gap:10px}.mod-row{gap:8px}}
+@media(max-width:560px){.mod-cover{width:56px;height:56px}.mod-identity{gap:10px}}
 p{color:var(--sub);font-size:14px}
 a{color:var(--accent);font-weight:600}
 a svg{display:inline}

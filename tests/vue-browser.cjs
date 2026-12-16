@@ -253,7 +253,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.10.2.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.10.3.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -336,7 +336,7 @@ async function test(browser){
    assert.ok(layout.columns>=min&&layout.width<400)
    if(width===1920){
      await page.locator('.worldCard img').first().evaluate(img=>img.decode())
-     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.10.2.png'})
+     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.10.3.png'})
      await page.locator('#worldSearch').fill('season_start')
      await page.locator('#generation').click()
      await page.locator('#worldSearch').fill('season_start')
@@ -396,7 +396,7 @@ async function test(browser){
    assert.ok(await page.locator('#starPanel').evaluate(el=>el.scrollWidth<=el.clientWidth))
    const card=page.locator('#jitPanel')
    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
-   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.10.2-'+width+'.png'})
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.10.3-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
@@ -531,7 +531,7 @@ async function test(browser){
  await page.locator('.shell:not(.dark)').waitFor()
  await page.waitForTimeout(350)
  await checkFixedHeader()
- if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.10.2.png',fullPage:true})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.10.3.png',fullPage:true})
  for(const n of ['5','15','30','60'])await pick('趋势时间范围','最近 '+n+' 分钟')
  for(const i of ['CPU 趋势','内存趋势','模拟速度趋势','实体趋势','玩家趋势'])await pick('趋势指标',i)
  await page.getByText('玩家峰值 2 人').waitFor()
@@ -559,9 +559,26 @@ async function test(browser){
  assert.equal(await page.locator('.mod-cover img').count(),1)
  assert.equal(await page.locator('.mod-row small').first().innerText(),'待检查')
  const initialViewport=page.viewportSize()
- for(const width of [390,1366,1920]){
+ for(const width of [390,820,1180,1366,1920,3840]){
    await page.setViewportSize({width,height:820})
-   assert(await page.locator('.mod-row').first().evaluate(e=>e.scrollWidth<=e.clientWidth+1))
+   const aligned=await page.locator('.mod-row').evaluateAll(rows=>{
+     const center=el=>{const b=el.getBoundingClientRect();return b.y+b.height/2}
+     const column=selector=>rows[0].querySelector(selector).getBoundingClientRect().x
+     return rows.every((row,i)=>{
+       const usage=row.querySelector('.mod-usage'),status=row.querySelector('.mod-status')
+       const actions=row.querySelector('.mod-actions'),buttons=actions.querySelectorAll('button')
+       const original=usage.textContent
+       if(i)usage.textContent='已引用 · 松林小屋、地面和洞穴长期生存服务器、临时测试房间'
+       const ok=row.scrollWidth<=row.clientWidth+1&&Math.abs(center(usage)-center(status))<=1&&
+         status.getBoundingClientRect().x===column('.mod-status')&&
+         actions.getBoundingClientRect().x===column('.mod-actions')&&
+         [...buttons].every(b=>Math.abs(center(b)-center(actions))<=1)&&
+         (row.clientWidth<=500||Math.abs(center(status)-center(actions))<=1)
+       usage.textContent=original
+       return ok
+     })
+   })
+   assert(aligned,'模组库对齐 '+width)
    const rect=await cover.boundingBox()
    assert.equal(rect.width,width===390?56:72)
    assert.equal(rect.height,rect.width)
@@ -587,7 +604,7 @@ async function test(browser){
  for(const width of [390,1280,1920,3840]){
    await page.setViewportSize({width,height:820})
    assert(await page.locator('.network').evaluate(e=>e.scrollWidth<=e.clientWidth+1))
-   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.10.2.png'})
+   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.10.3.png'})
  }
  await page.setViewportSize({width:390,height:820})
  await page.emulateMedia({colorScheme:'dark'})
@@ -612,7 +629,7 @@ async function test(browser){
  await sorted
  await page.getByText('在线测试模组',{exact:true}).waitFor()
  assert(await page.locator('.workshop').first().evaluate(e=>e.scrollWidth<=e.clientWidth+1))
- if(process.env.PREVIEW)await page.screenshot({path:'dist/mods-0.10.2.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/mods-0.10.3.png'})
  await click('收起结果')
  await page.locator('.workshop input').first().fill('https://steamcommunity.com/sharedfiles/filedetails/?id=456&lang=zh')
  await click('下载模组')
@@ -622,8 +639,21 @@ async function test(browser){
  await click('一起下载')
  await page.waitForTimeout(300)
  assert.equal(posts.at(-1),'workshop\nbundle\n55')
- await page.locator('.mod-row').first().getByRole('button',{name:'检查前置'}).click()
+ await page.setViewportSize({width:1366,height:820})
+ const repairButton=page.locator('.mod-row').first().getByRole('button',{name:'检查前置'})
+ const buttonLayout=()=>page.locator('.mod-row').first().locator('.mod-actions button').evaluateAll(list=>list.map(b=>{
+   const r=b.getBoundingClientRect()
+   return [r.x,r.y,r.width]
+ }))
+ await repairButton.scrollIntoViewIfNeeded()
+ const beforeCheck=await buttonLayout()
+ await repairButton.click()
+ await page.waitForTimeout(300)
+ const checkingLayout=await buttonLayout()
+ assert.equal(new Set(checkingLayout.map(r=>r[1])).size,1)
+ assert.deepEqual(checkingLayout.map(r=>r[0]),beforeCheck.map(r=>r[0]))
  await click('下载前置')
+ await page.setViewportSize({width:390,height:820})
  await page.waitForTimeout(300)
  assert.equal(posts.at(-1),'workshop\nbundle\n56')
  const configureMods=page.locator('.workshop button').filter({hasText:'配置房间模组'})
