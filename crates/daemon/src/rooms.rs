@@ -225,6 +225,7 @@ fn delete_room(root: &Path, input: &str) -> Result<()> {
     if field(&read(cfg.join("cluster.ini"))?, "cluster_name")? != *name {
         return Err("房间名称不一致");
     }
+    archive::ensure_deletable(&dir.join("backups"))?;
     let world = world_path(root, id)?;
     let dest = discarded(root, id);
     if world.is_symlink() || dest.is_symlink() || disk(dest.try_exists())? {
@@ -285,6 +286,15 @@ fn recover_slot(root: &Path, id: u16) -> Result<()> {
         || disk(current.try_exists())? && !current.is_dir()
     {
         return Err(IO);
+    }
+    // An incomplete create may only leave .pending. Never reclaim a slot
+    // holding archives, plans or other state from a missing room.
+    if !disk(current.try_exists())? && !old.is_dir() {
+        for item in disk(fs::read_dir(&p))? {
+            if disk(item)?.file_name() != ".pending" {
+                return Err("房间配置缺失，但仍有备份或其他数据，已保留该编号，请先恢复或迁出数据");
+            }
+        }
     }
     archive::recover_world(root, id)?;
     let staged = p.join(".removed-world");
@@ -533,6 +543,17 @@ fn save(root: &Path, body: &str, blocked: &Blocked) -> ActionResult<()> {
     let ini=format!("[GAMEPLAY]\ngame_mode = {mode}\nmax_players = {players}\npvp = {pvp}\npause_when_empty = {pause}\n\n[NETWORK]\ncluster_name = {name}\ncluster_description = {desc}\ncluster_password = {pass}\ncluster_language = zh\nlan_only_cluster = false\noffline_cluster = false\n\n[MISC]\nconsole_enabled = true\n\n[SHARD]\nshard_enabled = {caves}\nbind_ip = 127.0.0.1\nmaster_ip = 127.0.0.1\nmaster_port = {}\ncluster_key = {key}\n",10887+id);
     write(pending.join("cluster.ini"), &ini)?;
     write(pending.join(".revision"), &generation()?)?;
+    // Only newly created rooms opt in. Keep this timestamp in the same
+    // directory transaction as the template, including on subsequent edits.
+    let marker = ".default-backup";
+    if create {
+        let created = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| IO)?;
+        write(pending.join(marker), &created.as_secs().to_string())?;
+    } else if disk(current.join(marker).try_exists())? {
+        write(pending.join(marker), &read(current.join(marker))?)?;
+    }
     if jit {
         write(pending.join(".jit"), if star { "starvejit" } else { "1" })?
     }
@@ -681,6 +702,36 @@ fn damaged_config_does_not_hide_other_room_commits() {
     fs::remove_dir_all(base).unwrap();
 }
 #[test]
+fn orphan_archives_stay_isolated_and_only_new_rooms_enable_backups() {
+    let base = std::env::temp_dir().join(generation().unwrap());
+    let root = base.join("rooms");
+    let orphan = room(&root, 1).join("backups");
+    private_dir(&orphan).unwrap();
+    write(orphan.join("schedule.json"), "preserve").unwrap();
+    let new = "0\n\nNew\n\nsurvival\n6\nfalse\ntrue\nfalse\nkeep\n\nkeep\n";
+    let receipt = handle(&root, Some(&format!("commit\n{new}"))).unwrap();
+    assert_eq!(receipt, r#"{"protocol":1,"saved":true}"#);
+    let snapshot = json::parse(&handle(&root, None).unwrap()).unwrap();
+    assert_eq!(snapshot["rooms"][0]["id"], 2);
+    assert_eq!(snapshot["roomIssues"][0]["id"], 1);
+    assert_eq!(read(orphan.join("schedule.json")).unwrap(), "preserve");
+    let cfg = room(&root, 2).join("config");
+    let marker = cfg.join(".default-backup");
+    assert!(read(marker.clone()).unwrap().parse::<u64>().unwrap() > 0);
+    let edit = || {
+        let rev = read(cfg.join(".revision")).unwrap();
+        let body = new.replacen("0\n\n", &format!("2\n{rev}\n"), 1);
+        handle(&root, Some(&format!("commit\n{body}"))).unwrap()
+    };
+    fs::write(&marker, "123").unwrap();
+    edit();
+    assert_eq!(read(marker.clone()).unwrap(), "123");
+    fs::remove_file(&marker).unwrap();
+    edit();
+    assert!(!marker.exists());
+    fs::remove_dir_all(base).unwrap();
+}
+#[test]
 fn failed_recovery_blocks_only_affected_slots() {
     let base = std::env::temp_dir().join(generation().unwrap());
     let root = base.join("rooms");
@@ -753,6 +804,12 @@ fn handle(root: &Path, body: Option<&str>) -> ActionResult<String> {
     let base = root.parent().ok_or(IO)?;
     if let Some(input) = body {
         guard_recovery(root, &blocked, input)?;
+        // The editor only needs confirmation. A large or slow subsequent
+        // inventory refresh must never be reported as a failed commit.
+        if let Some(config) = input.strip_prefix("commit\n") {
+            save(root, config, &blocked)?;
+            return Ok(r#"{"protocol":1,"saved":true}"#.into());
+        }
         if input == "archive-tick" {
             archive::tick(root, &blocked);
             return Ok(r#"{"protocol":1,"ok":true}"#.into());

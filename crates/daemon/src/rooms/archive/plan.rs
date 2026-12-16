@@ -1,107 +1,226 @@
 use super::*;
 use json::JsonValue as J;
 
+const INVALID: &str = "备份计划损坏，已暂停定时备份。确认间隔和保留份数后可重建计划";
+const READ_ERROR: &str = "备份计划无法读取，已暂停定时备份。请检查文件权限或磁盘状态";
+const CHANGED: &str = "备份计划已更改，请刷新列表后重新设置";
+const COMPLETE: &str = "定时备份完成";
+const UNCHANGED: &str = "存档未变化，已核对上次备份并跳过本次打包";
+const EMPTY: &str = "尚无存档，本次已跳过";
+
 pub(super) fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
 }
+
+fn hours_valid(hours: u64) -> bool {
+    matches!(hours, 0 | 1 | 3 | 6 | 12 | 24)
+}
+
+// Keep the user-configured revision independent of timer updates. Existing
+// schedules with no revision get a deterministic value until their first edit.
+fn initial(hours: u64, keep: u64, next: u64) -> J {
+    object! {hours:hours,keep:keep,next:next,rev:format!("{hours:016x}{keep:016x}")}
+}
+fn damaged(reason: &str, stamp: &str) -> J {
+    // The form values are suggestions only. Never run a damaged schedule.
+    object! {error:reason,repairable:reason!=READ_ERROR,rev:stamp,hours:3,keep:24,next:0}
+}
 pub(super) fn load(base: &Path) -> J {
-    read(base.join("schedule.json"))
-        .ok()
-        .and_then(|s| json::parse(&s).ok())
-        .filter(|v| v.is_object())
-        .unwrap_or_else(|| object! {hours:0,keep:7,next:0})
-}
-fn store(base: &Path, v: &J) -> Result<()> {
-    let temp = base.join(".schedule-tmp");
-    if temp.is_file() {
-        disk(fs::remove_file(&temp))?
+    let file = base.join("schedule.json");
+    let m = match fs::symlink_metadata(&file) {
+        Ok(m) if m.is_file() => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let Some(dir) = base.parent() else {
+                return initial(0, 7, 0);
+            };
+            let marker = dir.join("config/.default-backup");
+            return match fs::symlink_metadata(&marker) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => initial(0, 7, 0),
+                Ok(m) if m.is_file() => {
+                    match read(marker).ok().and_then(|s| s.trim().parse::<u64>().ok()) {
+                        Some(t) => initial(3, 24, t.saturating_add(10800)),
+                        None => damaged(INVALID, "marker"),
+                    }
+                }
+                _ => damaged(READ_ERROR, "unreadable"),
+            };
+        }
+        _ => return damaged(READ_ERROR, "unreadable"),
+    };
+    let stamp = format!(
+        "damaged-{}-{}-{}-{}",
+        m.ino(),
+        m.len(),
+        m.ctime(),
+        m.ctime_nsec()
+    );
+    if m.len() > 16384 {
+        return damaged(INVALID, &stamp);
     }
-    write(temp.clone(), &v.dump())?;
-    disk(fs::rename(temp, base.join("schedule.json")))?;
-    sync(base)
+    let Ok(bytes) = fs::read(&file) else {
+        return damaged(READ_ERROR, "unreadable");
+    };
+    let Some(v) = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|s| json::parse(s).ok())
+    else {
+        return damaged(INVALID, &stamp);
+    };
+    let (Some(h), Some(k), Some(n)) = (v["hours"].as_u64(), v["keep"].as_u64(), v["next"].as_u64())
+    else {
+        return damaged(INVALID, &stamp);
+    };
+    if !hours_valid(h)
+        || !(1..=50).contains(&k)
+        || n > 253402300799
+        || (h == 0 && n != 0)
+        || v.has_key("rev") && !v["rev"].as_str().is_some_and(valid)
+    {
+        return damaged(INVALID, &stamp);
+    }
+    let mut out = initial(h, k, n);
+    if v.has_key("rev") {
+        out["rev"] = v["rev"].clone()
+    }
+    if let Some(t) = v["last"].as_u64() {
+        out["last"] = t.into()
+    }
+    if let Some(msg) = v["message"].as_str() {
+        out["message"] = msg.chars().take(256).collect::<String>().into()
+    }
+    if let Some(b) = v["failed"].as_bool() {
+        out["failed"] = b.into()
+    }
+    if let Some(id) = v["previous"].as_str().filter(|s| valid(s)) {
+        out["previous"] = id.into()
+    }
+    out
 }
-pub(super) fn configure(base: &Path, key: &str) -> Result<()> {
-    let (h, k) = key.split_once(':').ok_or(IO)?;
-    let hours = h
-        .parse::<u64>()
-        .ok()
-        .filter(|v| matches!(v, 0 | 1 | 3 | 6 | 12 | 24))
-        .ok_or(IO)?;
-    let keep = k
-        .parse::<usize>()
-        .ok()
-        .filter(|v| (1..=50).contains(v))
-        .ok_or(IO)?;
+
+fn store(base: &Path, v: &J) -> Result<()> {
+    replace_file(base, "schedule.json", ".schedule-tmp", &v.dump())
+}
+
+pub(super) fn configure(base: &Path, key: &str, repair: bool) -> Result<()> {
+    let mut fields = key.splitn(3, ':');
+    let hours = fields
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&n| hours_valid(n))
+        .ok_or("备份间隔无效")?;
+    let keep = fields
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|n| (1..=50).contains(n))
+        .ok_or("请保留 1 到 50 份定时备份")?;
+    let expected = fields.next().ok_or(CHANGED)?;
     let mut v = load(base);
+    if v["rev"] != expected || repair != v.has_key("error") {
+        return Err(CHANGED);
+    }
+    if repair {
+        if v["error"] == READ_ERROR {
+            return Err(READ_ERROR);
+        }
+        if expected != "marker" {
+            // Preserve the original bytes, even for malformed JSON. Link only
+            // a regular file; the successful rename will replace the old name.
+            let damaged = base.join("schedule.json");
+            if !disk(fs::symlink_metadata(&damaged))?.is_file() {
+                return Err(READ_ERROR);
+            }
+            disk(fs::hard_link(
+                damaged,
+                base.join(format!("schedule-{}.damaged", generation()?)),
+            ))?;
+            sync(base)?;
+        }
+        v = J::new_object();
+    }
+    v["rev"] = generation()?.into();
     v["hours"] = hours.into();
     v["keep"] = keep.into();
     v["next"] = (if hours == 0 { 0 } else { now() + hours * 3600 }).into();
     store(base, &v)
 }
+
 pub(super) fn due(v: &J) -> bool {
-    matches!(v["hours"].as_u64(), Some(1 | 3 | 6 | 12 | 24))
+    !v.has_key("error")
+        && matches!(v["hours"].as_u64(), Some(1 | 3 | 6 | 12 | 24))
         && v["next"].as_u64().is_some_and(|t| t <= now())
 }
 pub(super) fn tick(root: &Path, blocked: &Blocked) {
     for id in 1..=LIMIT {
-        if blocked.contains_key(&id) {
+        if blocked.contains_key(&id) || busy(id) {
             continue;
         }
         let r = room(root, id);
         let base = r.join("backups");
-        if !busy(id) && base.is_dir() && due(&load(&base)) {
-            if let Ok(rev) = read(r.join("config/.revision")) {
-                let _ = action(root, &format!("{id}\n{rev}\ndue\n"));
-            }
-        }
-    }
-}
-// Select only previously published scheduled records. In particular, the
-// incoming backup always wins, even at equal timestamps or after clock skew.
-pub(super) fn rotation(base: &Path, scheduled: bool) -> Result<Vec<String>> {
-    let mut old = vec![];
-    let mut count = 0;
-    for ent in disk(fs::read_dir(base))? {
-        let key = disk(ent)?.file_name().to_string_lossy().into_owned();
-        if !valid(&key) {
+        if folder(&base).is_err() {
             continue;
         }
-        count += 1;
-        if count > MAX_BACKUPS || (!scheduled && count == MAX_BACKUPS) {
-            return Err(FULL);
+        let op = if retention::pending(&base) {
+            "resume"
+        } else if due(&load(&base)) {
+            "due"
+        } else {
+            continue;
+        };
+        if let Ok(rev) = read(r.join("config/.revision")) {
+            let _ = action(root, &format!("{id}\n{rev}\n{op}\n"));
         }
-        if scheduled {
-            if let Ok(v) = info(base, &key) {
-                if v["kind"] == "scheduled" {
-                    old.push((v["at"].as_u64().unwrap_or(0), key));
-                }
+    }
+}
+fn perform(
+    base: &Path,
+    world: &Path,
+    cfg: &mut J,
+    check: impl FnOnce() -> Result<()>,
+) -> Result<&'static str> {
+    retention::resume(base)?;
+    if saves(world)?.is_empty() {
+        if cfg.has_key("previous") {
+            return Err("未找到上次备份的存档，已保留原备份，请检查世界文件");
+        }
+        check()?;
+        return Ok(EMPTY);
+    }
+    // Only skip if we still have the exact previous scheduled package. A
+    // removed or damaged file must not suppress future backup attempts.
+    if let Some(id) = cfg["previous"].as_str() {
+        if let Ok(entry) = info(base, id) {
+            if entry["kind"] == "scheduled"
+                && entry["fingerprint"] == format!("{:016x}", fingerprint(world)?).as_str()
+                && entry["sha256"] == digest(&base.join(id))?.as_str()
+            {
+                check()?;
+                return Ok(UNCHANGED);
             }
         }
     }
-    if !scheduled {
-        return Ok(vec![]);
-    }
-    if count == MAX_BACKUPS && old.is_empty() {
-        return Err("已满 500 份且没有可轮换的定时备份，请先下载并清理旧备份");
-    }
-    let keep = load(base)["keep"].as_usize().unwrap_or(7).clamp(1, 50);
-    let remove = (old.len() + 1)
-        .saturating_sub(keep)
-        .max(usize::from(count == MAX_BACKUPS));
-    old.sort_unstable();
-    Ok(old.into_iter().take(remove).map(|(_, key)| key).collect())
+    let id = publish(base, world, "scheduled", None, check)?;
+    cfg["previous"] = id.into();
+    Ok(COMPLETE)
 }
-pub(super) fn run(base: &Path, world: &Path, check: impl FnOnce() -> Result<()>) -> Result<()> {
+pub(super) fn run(
+    base: &Path,
+    world: &Path,
+    check: impl FnOnce() -> Result<()>,
+) -> Result<&'static str> {
     let mut cfg = load(base);
-    let result = publish(base, world, "scheduled", check);
+    if cfg.has_key("error") {
+        return Err(INVALID);
+    }
+    let result = perform(base, world, &mut cfg, check);
     let t = now();
     cfg["last"] = t.into();
-    cfg["message"] = result.err().unwrap_or("定时备份完成").into();
+    cfg["failed"] = result.is_err().into();
+    cfg["message"] = result.unwrap_or_else(|msg| msg).into();
     cfg["next"] = (t + if result.is_ok() {
-        cfg["hours"].as_u64().unwrap_or(24) * 3600
+        cfg["hours"].as_u64().ok_or(INVALID)? * 3600
     } else {
         300
     })

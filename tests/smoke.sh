@@ -6,6 +6,12 @@ set -euo pipefail
 main=./cmd/main
 trap 'cat "$TRIM_APPDEST"/*.log "$TRIM_PKGVAR"/*.log || true; "$main" stop || true' EXIT
 if [ -x /old-daemon ]; then
+    # Fresh failure must roll back the daemon created by this invocation.
+    mkdir "$TRIM_APPDEST/app.sock"
+    if TRIM_TEMP_LOGFILE="$TRIM_PKGVAR/start-failure.log" "$main" start; then exit 1; fi
+    test ! -e "$TRIM_APPDEST/dst-daemon.pid"
+    test ! -e "$TRIM_APPDEST/.stopping"
+    rmdir "$TRIM_APPDEST/app.sock"
     /old-daemon &
     legacy=$!
     for i in {1..40}; do [ -S "$TRIM_PKGVAR/daemon.sock" ] && break; sleep .1; done
@@ -32,6 +38,20 @@ test "$old" = "$(cat "$TRIM_APPDEST/dst-daemon.pid")"
 test -S "$TRIM_APPDEST/app.sock"
 test ! -e "$TRIM_PKGVAR/auth.bin"
 if [ -x /old-daemon ]; then
+    # Repeated start with a temporarily unhealthy panel must preserve
+    # the already-running daemon, even with a shared archive lock.
+    exec 6>> "$TRIM_PKGVAR/archive.lock"
+    flock -s 6
+    mv "$TRIM_APPDEST/app.sock" "$TRIM_APPDEST/smoke.sock"
+    if TRIM_TEMP_LOGFILE="$TRIM_PKGVAR/start-failure.log" "$main" start 6>&-; then exit 1; fi
+    mv "$TRIM_APPDEST/smoke.sock" "$TRIM_APPDEST/app.sock"
+    kill -0 "$old"
+    test "$old" = "$(cat "$TRIM_APPDEST/dst-daemon.pid")"
+    test ! -e "$TRIM_APPDEST/.stopping"
+    "$main" status
+    flock -u 6
+    exec 6>&-
+    echo REUSED_DAEMON_OK
     for phase in slow-curl slow-bootstrap; do
         touch "/tmp/$phase"
         BEGIN_INSTALL=1 /gateway-test

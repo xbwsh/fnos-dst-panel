@@ -201,36 +201,81 @@ fn meta(item: &Path) -> String {
         quote(version)
     )
 }
-pub fn requirements(root: &Path, id: &str) -> Vec<String> {
+const BAD_DEPS: &str = "前置记录损坏或不可读，请在模组库检查前置或更新该模组";
+// A stable FNV-1a checksum detects accidental damage (including a cut
+// through the middle of a numeric ID). Legacy readers skip the non-ID field.
+fn dependency_stamp(csv: &str) -> String {
+    let h = csv.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+    });
+    format!("v1:{h:016x}")
+}
+// Old installations may never have recorded dependencies. Only a missing
+// record is treated as unknown. Never silently accept part of a broken list.
+pub fn requirements(root: &Path, id: &str) -> R<Option<Vec<String>>> {
     let dir = library(root).join(id);
-    let file = dir.join("requires");
-    if !valid(id)
-        || dir.is_symlink()
-        || !regular(&file)
-        || fs::metadata(&file).map_or(true, |m| m.len() > 1024)
-    {
-        return vec![];
+    if !valid(id) || dir.is_symlink() {
+        return Err(BAD_DEPS);
     }
-    fs::read_to_string(file)
-        .unwrap_or_default()
-        .split(',')
-        .filter(|v| valid(v))
-        .take(40)
-        .map(str::to_owned)
-        .collect()
+    // Keep the format marker separate so a zero-length or missing v1 file
+    // can never be mistaken for an empty or absent legacy dependency list.
+    let stamped = match fs::symlink_metadata(dir.join(".requires-v1")) {
+        Ok(m) if m.is_file() => true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        _ => return Err(BAD_DEPS),
+    };
+    let file = dir.join("requires");
+    match fs::symlink_metadata(&file) {
+        Err(e) if !stamped && e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Ok(m) if m.is_file() && m.len() <= 1024 => {}
+        _ => return Err(BAD_DEPS),
+    }
+    let raw = fs::read_to_string(file).map_err(|_| BAD_DEPS)?;
+    let csv = if stamped || raw.starts_with("v1:") {
+        let (stamp, data) = raw.split_once(',').ok_or(BAD_DEPS)?;
+        if stamp != dependency_stamp(data) {
+            return Err(BAD_DEPS);
+        }
+        data
+    } else {
+        &raw
+    };
+    let mut ids = Vec::new();
+    if !csv.is_empty() {
+        for dep in csv.split(',') {
+            if !valid(dep) || dep == id || ids.len() == 40 || ids.iter().any(|v| v == dep) {
+                return Err(BAD_DEPS);
+            }
+            ids.push(dep.to_owned());
+        }
+    }
+    Ok(Some(ids))
 }
 fn save_requirements(dir: &Path, ids: &[String]) -> R<()> {
     let temp = dir.join(".requires-new");
     if temp.exists() && !temp.is_symlink() {
         fs::remove_file(&temp).map_err(|_| IO)?
     }
+    let csv = ids.join(",");
     File::options()
         .write(true)
         .create_new(true)
         .open(&temp)
-        .and_then(|mut f| f.write_all(ids.join(",").as_bytes()))
+        .and_then(|mut f| {
+            write!(f, "{},{csv}", dependency_stamp(&csv))?;
+            f.sync_all()
+        })
         .map_err(|_| IO)?;
-    fs::rename(temp, dir.join("requires")).map_err(|_| IO)
+    fs::rename(temp, dir.join("requires")).map_err(|_| IO)?;
+    let marker = dir.join(".requires-v1");
+    match File::options().write(true).create_new(true).open(&marker) {
+        Ok(f) => f.sync_all().map_err(|_| IO),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => match fs::symlink_metadata(marker) {
+            Ok(m) if m.is_file() => Ok(()),
+            _ => Err(IO),
+        },
+        Err(_) => Err(IO),
+    }
 }
 fn installed_manifest(item: &Path, id: &str) -> String {
     let acf = manifest(item)
@@ -252,6 +297,9 @@ fn installed_manifest(item: &Path, id: &str) -> String {
 fn repair_requirements(dir: &Path, item: &Item) -> R<bool> {
     let local = dir.join(&item.id);
     if item.manifest.is_empty() || installed_manifest(&local, &item.id) != item.manifest {
+        if requirements(dir.parent().ok_or(IO)?, &item.id).is_err() {
+            return Err("本地前置记录损坏，当前版本与工坊不一致或未知，请先更新该模组");
+        }
         return Ok(false);
     }
     save_requirements(&local, &item.requires)?;
@@ -265,11 +313,19 @@ pub fn info(root: &Path) -> String {
             let m = meta(&item);
             let result = ensure_server(root, &id);
             let version = installed_manifest(&item, &id);
+            let deps = requirements(root, &id);
+            let ready = result.is_ok() && !m.is_empty();
+            let usable = ready && deps.is_ok();
+            let warning = match &deps {
+                Err(_) if ready => format!(r#","requiresError":{}"#, quote(BAD_DEPS)),
+                Ok(None) if ready => r#","requiresUnknown":true"#.into(),
+                _ => String::new(),
+            };
             format!(
-                r#"{{"id":"{id}","manifest":"{version}","requires":{},"client":{},"ready":{}{m}}}"#,
-                json::JsonValue::from(requirements(root, &id)).dump(),
+                r#"{{"id":"{id}","manifest":"{version}","requires":{},"client":{},"ready":{}{warning}{m}}}"#,
+                json::JsonValue::from(deps.ok().flatten().unwrap_or_default()).dump(),
                 result == Err(CLIENT_ONLY),
-                result.is_ok() && !m.is_empty()
+                usable
             )
         })
         .collect::<Vec<_>>()
@@ -365,7 +421,7 @@ pub fn start(root: &Path, id: &str, update: bool) -> R<()> {
         return Err("无效模组编号");
     }
     let requires = if update {
-        requirements(root, id)
+        requirements(root, id)?.unwrap_or_default()
     } else {
         vec![]
     };
@@ -532,7 +588,11 @@ fn download_plan(client: &Path, dir: &Path, stage: &Path, queue: &[Item], update
         if !item.manifest.is_empty() && installed_manifest(stage, &item.id) != item.manifest {
             return Err("下载版本与已检查的工坊版本不同，请重新检查前置");
         }
-        save_requirements(stage, &item.requires)?;
+        // A direct ID download can have no upstream record at all. Do not
+        // turn that into a verified empty list.
+        if !item.requires.is_empty() || !item.manifest.is_empty() {
+            save_requirements(stage, &item.requires)?;
+        }
         let last = index + 1 == queue.len();
         if stopping() || last && !task::seal() {
             return Err("下载已取消");
@@ -747,6 +807,42 @@ pub fn stage(root: &Path, dir: &Path, ids: &[String]) -> R<()> {
 }
 
 #[test]
+fn broken_dependency_records_are_never_partial_or_silently_empty() {
+    let root = std::env::temp_dir().join(format!("deps-{}", std::process::id()));
+    let item = library(&root).join("701");
+    fs::create_dir_all(&item).unwrap();
+    let path = item.join("requires");
+    let read = || requirements(&root, "701");
+    assert_eq!(read(), Ok(None));
+    fs::write(&path, "").unwrap();
+    assert_eq!(read(), Ok(Some(vec![])));
+    fs::write(&path, "702").unwrap();
+    assert_eq!(read(), Ok(Some(vec!["702".into()])));
+    for bad in ["702,oops", "702,", "701", "702,702", &"1".repeat(1025)] {
+        fs::write(&path, bad).unwrap();
+        assert_eq!(read(), Err(BAD_DEPS));
+    }
+    fs::write(&path, [255]).unwrap();
+    assert_eq!(read(), Err(BAD_DEPS));
+    save_requirements(&item, &["702".into()]).unwrap();
+    let full = fs::read_to_string(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    assert_eq!(read(), Err(BAD_DEPS));
+    for bad in [
+        "",
+        "702",
+        &full[..full.len() - 1],
+        &full.replace("702", "703"),
+    ] {
+        fs::write(&path, bad).unwrap();
+        assert_eq!(read(), Err(BAD_DEPS));
+    }
+    save_requirements(&item, &[]).unwrap();
+    assert_eq!(read(), Ok(Some(vec![])));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn download_dependencies_in_order_and_stop_on_failure() {
     // Run with private fnOS paths and task state, even under parallel cargo test.
     if std::env::var_os("DST_TEST_QUEUE_CHILD").is_none() {
@@ -808,7 +904,7 @@ echo "Success. Downloaded item $7 to mock"
         result
     };
     run(&[item("123", ""), item("456", "123")]).unwrap();
-    assert_eq!(requirements(&root, "456"), vec!["123"]);
+    assert_eq!(requirements(&root, "456").unwrap().unwrap(), vec!["123"]);
     assert!(run(&[item("666", ""), item("999", "666")]).is_err());
     assert_eq!(
         fs::read_to_string(root.join("ids")).unwrap(),
@@ -844,12 +940,12 @@ echo "Success. Downloaded item $7 to mock"
             JOB.lock().unwrap().as_ref().unwrap().stage,
             if cancel { "cancelled" } else { "failed" }
         );
-        assert_eq!(requirements(&root, "456"), vec!["123"]);
+        assert_eq!(requirements(&root, "456").unwrap().unwrap(), vec!["123"]);
     }
     assert!(!repair_requirements(&dir, &remote).unwrap());
-    assert_eq!(requirements(&root, "456"), vec!["123"]);
+    assert_eq!(requirements(&root, "456").unwrap().unwrap(), vec!["123"]);
     remote.manifest = "123".into();
     assert!(repair_requirements(&dir, &remote).unwrap());
-    assert_eq!(requirements(&root, "456"), vec!["888"]);
+    assert_eq!(requirements(&root, "456").unwrap().unwrap(), vec!["888"]);
     fs::remove_dir_all(root).unwrap();
 }

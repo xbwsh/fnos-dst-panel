@@ -7,6 +7,8 @@ async function test(browser){
  const errors=[],posts=[]
  let worldPresets=[],presetRev=0
  let backupTasks=[],roomIssues=[],queueError=""
+ let backupPlan={hours:0,keep:7,next:0,rev:'plan1'},backupLocked=false,backupMessage='',backupDamaged=false
+ const planSubmissions=[]
  let snapshotStatus=200,roomsStatus=200
  let batchFixture=false,batchJob=null,cardJob=null
  const batchItems=[{id:'123',ready:true,name:'测试模组',manifest:'1',requires:['777']},{id:'777',ready:true,manifest:'1',name:'前置库'},{id:'999',ready:true,name:'临时模组',manifest:'1'}]
@@ -16,7 +18,7 @@ async function test(browser){
  let trendRequests=0
  let delayTrend=false
  let tasks=[],downloadCase='offline'
- let proxyTestBody='',savedProxy=''
+ let proxyTestBody='',savedProxy='',networkRev=0
  let scanned=false,score=null,scanCount=0
  page.on('dialog',async d=>{errors.push(d.message());await d.dismiss()})
  page.on('pageerror',e=>{console.log(e.message);errors.push(e.message)})
@@ -40,9 +42,22 @@ async function test(browser){
   if(status!==200)return route.fulfill({status,contentType:'text/html',body:'Gateway unavailable'})
   if(path==='api/archive/upload')return route.fulfill({json:{key:'c'.repeat(32)}})
   if(path==='api/rooms'&&route.request().postData()?.startsWith('archive\n')){
-    const op=route.request().postData().split('\n')[3]
+    const [,id,,op,arg]=route.request().postData().split('\n')
     if(op!=='list')backupTasks.push(op)
-    return route.fulfill({json:{schedule:{hours:0,keep:7,next:0},snapshots:[{number:'0000123',at:1700000000,bytes:1024}],items:[{id:'a'.repeat(32),at:1700000000,bytes:1024,caves:true,master:true,importIssue:'洞穴缺少有效索引或数字快照'}],task:'',message:''}})
+    if(['lock','unlock','check'].includes(op)){
+      assert.equal(arg,'a'.repeat(32))
+      if(op==='check')backupMessage=backupDamaged?'备份校验未通过':'已检查，请查看备份记录中的导入状态'
+      else backupLocked=op==='lock'
+    }
+    if(op==='schedule'||op==='repair'){
+      planSubmissions.push(arg)
+      const [hours,keep,rev]=arg.split(':')
+      if(backupPlan.rev!==rev)return route.fulfill({json:{error:'计划版本已变化'}})
+      backupPlan={hours:Number(hours),keep:Number(keep),rev:'saved'+planSubmissions.length,next:1700086400}
+    }
+    const schedule=id==='1'?backupPlan:{hours:3,keep:24,next:1700010800,rev:'new-room'}
+    const importIssue=backupDamaged?'备份文件校验值不符，请勿恢复':'洞穴缺少有效索引或数字快照'
+    return route.fulfill({json:{schedule,snapshots:[{number:'0000123',at:1700000000,bytes:1024}],items:[{id:'a'.repeat(32),at:1700000000,bytes:1024,caves:true,master:true,locked:backupLocked,damaged:backupDamaged,importIssue}],task:'',message:backupMessage,failed:backupDamaged}})
   }
   if(path==='api/rooms'&&route.request().postData()?.endsWith('\nhistory')){
     const points=Array.from({length:145},(_,i)=>[(144-i)*6,+(26+6*Math.sin(i/7)+i%4).toFixed(1),730112,99,1234,2])
@@ -120,9 +135,14 @@ async function test(browser){
   }
   if(body==='catalog\npoll\nproxy-test')return route.fulfill({json:{ms:167}})
   if(body==='catalog\nnetwork'||body==='catalog\ndiagnose'||body?.startsWith('catalog\nconfigure\n')){
-    if(body.startsWith('catalog\nconfigure\n'))savedProxy=body.split('\n')[2]
+    if(body.startsWith('catalog\nconfigure\n')){
+      const fields=body.split('\n')
+      if(fields[2]!==String(networkRev))return route.fulfill({status:409,json:{error:'网络设置已被其他页面修改，请重新载入后再保存'}})
+      savedProxy=fields[3]
+      networkRev++
+    }
     const done=body==='catalog\ndiagnose'
-    return route.fulfill({json:{config:{proxy:savedProxy,proxyUser:savedProxy?'tester':'',hasProxyPassword:!!savedProxy,enabled:true,hasKey:true,interval:30,failover:true,dns:'smart'},running:false,services:[
+    return route.fulfill({json:{config:{rev:String(networkRev),proxy:savedProxy,proxyUser:savedProxy?'tester':'',hasProxyPassword:!!savedProxy,enabled:true,hasKey:true,interval:30,failover:true,dns:'smart'},running:false,services:[
       {label:'关键词 API',host:'api.steampowered.com',error:done?'DNS 域名解析失败':'',at:done?1788888888:0,nodes:[]},
       {label:'物品详情 API',host:'api.steampowered.com',route:'优选直连',ms:123,at:done?1788888888:0,nodes:[{ip:'192.0.2.1',ms:36,dns:'系统 DNS'}]}
     ]}})
@@ -163,6 +183,7 @@ async function test(browser){
   if(clientQuery&&body?.startsWith('catalog\npoll'))return route.fulfill({json:{rows:[],clientIds:['789'],pages:1}})
   if(body?.startsWith('catalog\n'))return route.fulfill({json:body.includes('poll')?{rows:[{id:'456',name:'在线测试模组',author:'测试作者',description:'模组介绍与使用说明'.repeat(24),bytes:16777216,updated:1788888888}],pages:2}:{ticket:'1'}})
   if(path==='api/rooms'&&route.request().method()==='POST')posts.push(route.request().postData())
+  if(path==='api/rooms'&&body?.startsWith('commit\n'))return route.fulfill({json:{protocol:1,saved:true}})
   const data={'api/rooms':{rooms,workshop:batchFixture?{tasks,items:batchItems,steam:true,job:batchJob}:{tasks,items:[{id:'123',ready:true,name:'测试模组',requires:['777']},{id:'777',ready:true,name:'前置库'}],steam:true,job:cardJob},globalRev:'r1',starEngine:{sha256:'b'.repeat(64),installed:'1.2.2',version:'1.2.2',checkedAt},engine:{sha256:'a'.repeat(64),installed:'3.4.3',checkedAt,version:'3.4.3',autoUpdate:posts.includes('engine\nauto-on')},nextPort:11001,benchmark:{result:score}},'api/snapshot':{writable:true,available:8100000,cores:4,total:16777216,disk:450000000,load1:0.65,system:'1.2',cpu:'示例处理器',arch:'x86_64'},'api/steam':{updates:{checkedAt,steam:1794537082,game:27075230},version:'1794537082',installed:true,status:'',ld32:true,logs:[],game:{ready:true,task:'',logs:[],build:'26971990',version:'719123'}}}
   data['api/rooms'].roomIssues=roomIssues
   data['api/rooms'].workshop.queueError=queueError
@@ -386,7 +407,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.19.0.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.20.0.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -442,7 +463,7 @@ async function test(browser){
  await enableMod('123').uncheck()
  assert(await page.locator('#includeMods').isHidden())
  await enableMod('123').check()
- if(process.env.WORLD_PREVIEW)await page.screenshot({path:'dist/shared-mods-0.19.0.png'})
+ if(process.env.WORLD_PREVIEW)await page.screenshot({path:'dist/shared-mods-0.20.0.png'})
  await page.locator('#tabM').click()
  await page.locator('.worldCard').first().waitFor()
  assert.equal(await page.evaluate(()=>document.documentElement.scrollHeight-innerHeight),0)
@@ -482,7 +503,7 @@ async function test(browser){
    await page.waitForTimeout(250)
    assert(await presets.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
    assert(await page.locator('#worldPanel').evaluate(el=>el.scrollWidth<=el.clientWidth+1))
-   if(process.env.WORLD_PREVIEW)await page.screenshot({path:'dist/world-presets-0.19.0-'+width+'.png'})
+   if(process.env.WORLD_PREVIEW)await page.screenshot({path:'dist/world-presets-0.20.0-'+width+'.png'})
  }
  const presetAction=async label=>{
    await presets.locator('[aria-label="管理所选预设"]').click()
@@ -527,7 +548,7 @@ async function test(browser){
    assert.ok(layout.columns>=min&&layout.width<400)
    if(width===1920){
      await page.locator('.worldCard img').first().evaluate(img=>img.decode())
-     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.19.0.png'})
+     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.20.0.png'})
      await page.locator('#worldSearch').fill('season_start')
      await page.locator('#generation').click()
      await page.locator('#worldSearch').fill('season_start')
@@ -587,7 +608,7 @@ async function test(browser){
    assert.ok(await page.locator('#starPanel').evaluate(el=>el.scrollWidth<=el.clientWidth))
    const card=page.locator('#jitPanel')
    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
-   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.19.0-'+width+'.png'})
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.20.0-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
@@ -722,7 +743,7 @@ async function test(browser){
  await page.locator('.shell:not(.dark)').waitFor()
  await page.waitForTimeout(350)
  await checkFixedHeader()
- if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.19.0.png',fullPage:true})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.20.0.png',fullPage:true})
  for(const n of ['5','15','30','60'])await pick('趋势时间范围','最近 '+n+' 分钟')
  for(const i of ['CPU 趋势','内存趋势','模拟速度趋势','实体趋势','玩家趋势'])await pick('趋势指标',i)
  await page.getByText('玩家峰值 2 人').waitFor()
@@ -761,9 +782,85 @@ async function test(browser){
  await archive.getByText('立即备份',{exact:true}).click()
  await page.waitForTimeout(250)
  assert.deepEqual(backupTasks,['create'])
+ await archive.getByText('按来源查看空间占用',{exact:true}).click()
+ await archive.locator('.usage dd').getByText('1 KiB',{exact:true}).waitFor()
+ const record=archive.locator('.record').first()
+ await record.getByText('锁定',{exact:true}).click()
+ await record.getByText('已锁定',{exact:true}).waitFor()
+ assert(await record.getByRole('button',{name:'删除',exact:true}).isDisabled())
+ await record.getByText('解锁',{exact:true}).click()
+ await page.getByText('确认解锁',{exact:true}).waitFor()
+ await page.keyboard.press('Escape')
+ assert.equal(backupLocked,true)
+ await record.getByText('解锁',{exact:true}).click()
+ await click('确认解锁')
+ await record.getByText('锁定',{exact:true}).waitFor()
+ assert(await record.getByRole('button',{name:'删除',exact:true}).isEnabled())
+ backupDamaged=true
+ await record.getByText('校验备份',{exact:true}).click()
+ await record.getByText(/备份校验失败/).waitFor()
+ assert(await record.getByRole('button',{name:'恢复',exact:true}).isDisabled())
+ await archive.locator('[role="status"].warn').filter({hasText:'备份校验未通过'}).waitFor()
+ backupDamaged=false
+ await record.getByText('校验备份',{exact:true}).click()
+ await archive.getByText('已检查，请查看备份记录中的导入状态',{exact:true}).waitFor()
  await archive.getByText('定时备份',{exact:true}).first().click()
  await pick('备份间隔','每 6 小时')
+ await pick('保留数量','24 份')
  await archive.getByText('保存计划',{exact:true}).click()
+ await archive.getByText('备份计划已保存。',{exact:true}).waitFor()
+ assert.deepEqual(planSubmissions,['6:24:plan1'])
+ // A poll must not silently move the draft to another administrator's revision.
+ await pick('备份间隔','每 1 小时')
+ backupPlan={hours:12,keep:30,next:1700000800,rev:'changed'}
+ await archive.getByText('刷新列表',{exact:true}).click()
+ await archive.getByText(/计划已在其他页面更改/).waitFor()
+ assert(await archive.getByRole('button',{name:'保存计划'}).isDisabled())
+ await archive.getByText('载入最新计划',{exact:true}).click()
+ await archive.locator('.settings').getByText('30 份',{exact:true}).waitFor()
+ // A concurrent save after the last poll also preserves the local draft.
+ await pick('备份间隔','每 3 小时')
+ backupPlan={hours:6,keep:30,next:1700000800,rev:'changed-again'}
+ await archive.getByText('保存计划',{exact:true}).click()
+ await archive.getByText(/计划已在其他页面更改/).waitFor()
+ assert.equal(planSubmissions.at(-1),'3:30:changed')
+ await archive.getByText('载入最新计划',{exact:true}).click()
+ backupPlan={hours:3,keep:24,next:0,rev:'unreadable',error:'备份计划无法读取，已暂停定时备份。请检查文件权限或磁盘状态',repairable:false}
+ await archive.getByText('刷新列表',{exact:true}).click()
+ await archive.getByText(/请检查文件权限或磁盘状态/).waitFor()
+ assert.equal(await archive.getByRole('button',{name:'重建计划'}).count(),0)
+ backupPlan={hours:3,keep:24,next:0,rev:'damaged',error:'备份计划损坏，已暂停定时备份',repairable:true}
+ await archive.getByText('刷新列表',{exact:true}).click()
+ await archive.getByText(/备份计划损坏.*已暂停定时备份/).waitFor()
+ await archive.getByText('重建计划',{exact:true}).click()
+ await page.getByText('确认重建',{exact:true}).waitFor()
+ await page.keyboard.press('Escape')
+ assert.equal(planSubmissions.length,2)
+ await archive.getByText('重建计划',{exact:true}).click()
+ await click('确认重建')
+ await archive.getByText('备份计划已重建。',{exact:true}).waitFor()
+ assert.equal(planSubmissions.at(-1),'3:24:damaged')
+ await archive.getByText('每 3 小时 · 保留 24 份',{exact:true}).waitFor()
+ const planLayout=()=>archive.locator('.backup-plan').evaluate(panel=>{
+  const settings=panel.querySelector('.settings')
+  const menu=settings.querySelector('.n-select')
+  return settings.clientWidth>panel.clientWidth*.75 && menu.clientWidth>=130 &&
+    menu.clientHeight>=24 && menu.clientHeight<=52 && panel.scrollWidth<=panel.clientWidth+1
+ })
+ assert(await planLayout(),'计划表单应在标题下方单独占一行，选择框使用标准高度')
+ if(process.env.BACKUP_PREVIEW){
+  const old=page.viewportSize()
+  await page.setViewportSize({width:1440,height:1100})
+  await page.waitForTimeout(400)
+  await archive.screenshot({path:'dist/backup-plan-0.20.0.png',animations:'disabled'})
+  await page.setViewportSize(old)
+ }
+ await pick('保留数量','1 份')
+ await archive.getByText('保存计划',{exact:true}).click()
+ await page.getByText('确认减少',{exact:true}).waitFor()
+ await page.keyboard.press('Escape')
+ assert.equal(planSubmissions.length,3)
+ await pick('保留数量','24 份')
  await archive.getByText('导入与迁移',{exact:true}).click()
  await pick('来源房间','测试二号')
  await archive.getByText('复制到当前房间',{exact:true}).click()
@@ -772,10 +869,19 @@ async function test(browser){
  await archive.getByText('导入与迁移',{exact:true}).click()
  await archive.locator('input[type=file]').setInputFiles({name:'world.zip',mimeType:'application/zip',buffer:Buffer.from('fixture')})
  await archive.getByText('备份记录',{exact:true}).waitFor()
- assert.deepEqual(backupTasks,['create','schedule','migrate','import'])
+ assert.deepEqual(backupTasks,['create','lock','unlock','check','check','schedule','schedule','repair','migrate','import'])
  await page.setViewportSize({width:390,height:720})
  await page.waitForTimeout(300)
  assert(await archive.evaluate(e=>e.scrollWidth<=e.clientWidth+1))
+ await archive.getByText('定时备份',{exact:true}).first().click()
+ await archive.locator('.backup-plan').waitFor()
+ await page.waitForTimeout(300)
+ assert(await planLayout(),'移动端备份设置及下拉框尺寸异常')
+ if(process.env.BACKUP_PREVIEW){
+  await archive.evaluate(el=>el.scrollIntoView({block:'start'}))
+  await page.waitForTimeout(300)
+  await page.screenshot({path:'dist/backup-mobile-0.20.0.png',animations:'disabled'})
+ }
  await page.setViewportSize({width:1180,height:820})
  room.phase='running'
  room.modsM=['123']
@@ -946,6 +1052,26 @@ async function test(browser){
  await click('测试连接')
  await settings.getByText(/连接成功 · 167 ms/).waitFor()
  assert.equal(JSON.parse(proxyTestBody.split('\n')[3]).password,null)
+ // A stale page must not clear another administrator's proxy credentials.
+ await proxy.fill('draft.test')
+ await proxyPass.fill('unsaved')
+ networkRev++
+ await click('保存网络设置')
+ await page.getByText(/其他页面已修改网络设置/).waitFor()
+ assert.match(errors.pop()||'',/409 \(Conflict\)/)
+ assert.equal(savedProxy,'socks5h://localhost:1080')
+ assert.equal(await proxy.inputValue(),'draft.test')
+ assert.equal(await proxyPass.inputValue(),'unsaved')
+ assert(await settings.getByRole('button',{name:'保存网络设置'}).isDisabled())
+ await click('重新载入设置')
+ await page.locator('#question-title').waitFor()
+ await page.keyboard.press('Escape')
+ assert.equal(await proxyPass.inputValue(),'unsaved')
+ await click('重新载入设置')
+ await click('重新载入')
+ await page.getByText(/其他页面已修改网络设置/).waitFor({state:'hidden'})
+ assert.equal(await proxy.inputValue(),'localhost')
+ assert.equal(await proxyPass.inputValue(),'')
  for(const width of [390,1280,1920,3840]){
    await page.setViewportSize({width,height:820})
    assert(await page.locator('.network').evaluate(e=>e.scrollWidth<=e.clientWidth+1))
@@ -956,7 +1082,7 @@ async function test(browser){
      await page.setViewportSize({width,height:width===390?1700:1080})
      await settings.screenshot({path:'dist/proxy-'+width+'.png'})
    }
-   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.19.0.png'})
+   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.20.0.png'})
  }
  await page.setViewportSize({width:390,height:820})
  await proxy.fill('other.test')
@@ -1000,7 +1126,7 @@ async function test(browser){
  }))
  if(process.env.MOD_PREVIEW){
    await page.waitForTimeout(450)
-   await page.screenshot({path:'dist/mods-0.19.0.png'})
+   await page.screenshot({path:'dist/mods-0.20.0.png'})
  }
  await page.locator('.catalog-open').click()
  await profile.getByText('98.0%',{exact:true}).waitFor()
@@ -1131,9 +1257,9 @@ async function test(browser){
  await page.getByText('继续配置房间模组',{exact:true}).click()
  await page.locator('#modRows button').first().click()
  assert.equal(await page.locator('.optionGrid select').inputValue(),'1')
- const sentMods=page.waitForRequest(req=>req.postData()?.startsWith('modopts\n'))
+ const sentMods=page.waitForRequest(req=>req.postData()?.startsWith('commit\nmodopts\n'))
  await page.locator('#saveRoom').click()
- const savedMods=(await sentMods).postData().split('\n')
+ const savedMods=(await sentMods).postData().split('\n').slice(1)
  assert.deepEqual(JSON.parse(savedMods[1]),{shared:{123:{amount:2}}})
  assert.deepEqual(savedMods.slice(2,5),['modset','123,777','123,777'])
  await page.locator('#modPanel').waitFor({state:'hidden'})
@@ -1147,17 +1273,17 @@ async function test(browser){
  assert.match(await page.locator('#modMerge').innerText(),/仅洞穴启用 1 个[\s\S]+1 项冲突参数采用地面值/)
  assert(await enableMod('123').isChecked())
  assert(await enableMod('777').isChecked())
- const beforeMerge=posts.filter(t=>t.startsWith('modopts\n')).length
+ const beforeMerge=posts.filter(t=>t.startsWith('commit\nmodopts\n')).length
  await page.locator('#saveRoom').click()
  await page.getByText('合并地面和洞穴模组',{exact:true}).waitFor()
  await page.keyboard.press('Escape')
  await page.locator('#question-title').waitFor({state:'hidden'})
  assert(await page.locator('#modPanel').isVisible())
- assert.equal(posts.filter(t=>t.startsWith('modopts\n')).length,beforeMerge)
- const mergeRequest=page.waitForRequest(req=>req.postData()?.startsWith('modopts\n'))
+ assert.equal(posts.filter(t=>t.startsWith('commit\nmodopts\n')).length,beforeMerge)
+ const mergeRequest=page.waitForRequest(req=>req.postData()?.startsWith('commit\nmodopts\n'))
  await page.locator('#saveRoom').click()
  await click('合并并保存')
- const merged=(await mergeRequest).postData().split('\n')
+ const merged=(await mergeRequest).postData().split('\n').slice(1)
  assert.deepEqual(JSON.parse(merged[1]),{shared:{123:{amount:2},777:{enabled:true}}})
  assert.deepEqual(merged.slice(2,5),['modset','123,777','123,777'])
  await page.locator('#modPanel').waitFor({state:'hidden'})

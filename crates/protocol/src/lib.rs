@@ -48,12 +48,42 @@ pub fn request(message: &[u8]) -> io::Result<String> {
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
     stream.write_all(message)?;
     stream.shutdown(std::net::Shutdown::Write)?;
+    // A room list can include 32 edited worlds, 256 Workshop entries and
+    // job history. Never accept a truncated JSON prefix, even if it ends in }.
+    let limit = if message.starts_with(b"rooms-") {
+        8 * 1024 * 1024
+    } else {
+        1024 * 1024
+    };
+    read_response(stream, limit)
+}
+
+fn read_response(stream: impl Read, limit: usize) -> io::Result<String> {
     let mut text = String::new();
-    stream.take(1024 * 1024).read_to_string(&mut text)?;
+    stream.take(limit as u64 + 1).read_to_string(&mut text)?;
+    if text.len() > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            "daemon response too large",
+        ));
+    }
     if !text.starts_with("{\"protocol\":1,") || !text.ends_with('}') {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(text)
+}
+
+#[test]
+fn never_accept_an_overlong_reply_ending_at_a_nested_object() {
+    let input = br#"{"protocol":1,"rooms":[{"id":1}]}"#;
+    let end = input.len() - 2;
+    assert_eq!(input[end - 1], b'}');
+    let err = read_response(&input[..], end).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::FileTooLarge);
+    assert_eq!(
+        read_response(&input[..], input.len()).unwrap().as_bytes(),
+        input
+    );
 }
 
 pub fn cover_type(data: &[u8]) -> Option<&'static str> {

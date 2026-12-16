@@ -11,8 +11,10 @@ mod profile;
 const INVALID: &str = "Steam 暂未返回可识别的工坊数据，请稍后重试";
 const API: &str = "api.steampowered.com";
 const LIMIT: usize = 4194304;
+pub(crate) const QUERY_EXPIRED: &str = "查询已过期，请重试";
 #[derive(Default, Clone)]
 struct Settings {
+    rev: String,
     key: String,
     proxy: String,
     user: String,
@@ -49,11 +51,25 @@ impl Settings {
         if path.is_symlink() {
             return Err("网络配置文件异常");
         }
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-        let raw = fs::read_to_string(path).map_err(|_| "无法读取网络配置")?;
-        let mut cfg = Self::default();
+        let file = match File::open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(Self {
+                    rev: "initial".into(),
+                    ..Self::default()
+                });
+            }
+            Err(_) => return Err("无法读取网络配置"),
+        };
+        // The revision belongs to the file actually read, contains no secret
+        // material and survives daemon restarts. Each save replaces the inode.
+        use std::os::unix::fs::MetadataExt;
+        let m = file.metadata().map_err(|_| "无法读取网络配置")?;
+        let mut cfg = Self {
+            rev: format!("{}-{}-{}", m.ino(), m.ctime(), m.ctime_nsec()),
+            ..Self::default()
+        };
+        let raw = io::read_to_string(file).map_err(|_| "无法读取网络配置")?;
         cfg.configure(&raw)?;
         Ok(cfg)
     }
@@ -114,7 +130,7 @@ impl Settings {
         Ok(())
     }
     fn view(&self) -> J {
-        object! {proxy:self.proxy.clone(),proxyUser:self.user.clone(),hasProxyPassword:!self.password.is_empty(),hasKey:!self.key.is_empty(),enabled:self.policy.enabled,dns:self.policy.dns.clone(),interval:self.policy.interval,failover:self.policy.failover}
+        object! {rev:self.rev.clone(),proxy:self.proxy.clone(),proxyUser:self.user.clone(),hasProxyPassword:!self.password.is_empty(),hasKey:!self.key.is_empty(),enabled:self.policy.enabled,dns:self.policy.dns.clone(),interval:self.policy.interval,failover:self.policy.failover}
     }
     fn apply(&mut self, text: &str) -> R<()> {
         let (proxy, key) = text.split_once('\n').ok_or("网络配置不完整")?;
@@ -131,7 +147,7 @@ impl Settings {
         Ok(())
     }
     fn status(&self) -> String {
-        object! {protocol:1,proxy:self.proxy.clone(),hasKey:!self.key.is_empty()}.dump()
+        object! {protocol:1,rev:self.rev.clone(),proxy:self.proxy.clone(),hasKey:!self.key.is_empty()}.dump()
     }
     fn save(&self, root: &Path) -> io::Result<()> {
         let tmp = root.join(".workshop-network.tmp");
@@ -169,7 +185,7 @@ pub fn request(root: &Path, input: &str) -> R<String> {
         let pos = all
             .iter()
             .position(|q| q.id.to_string() == id)
-            .ok_or("查询已过期，请重试")?;
+            .ok_or(QUERY_EXPIRED)?;
         if all[pos].result.is_some() {
             return Ok(if all[pos].shared.is_some() {
                 all[pos].result.clone().unwrap()
@@ -194,8 +210,15 @@ pub fn request(root: &Path, input: &str) -> R<String> {
         .strip_prefix("save\n")
         .or_else(|| input.strip_prefix("configure\n"))
     {
-        cfg.configure(text)?;
+        // All mutations, including the old save verb, run under QUERIES.
+        // Reject outdated pages before processing proxy or API credentials.
+        let (rev, fields) = text.split_once('\n').ok_or("请刷新页面再保存网络设置")?;
+        if rev != cfg.rev {
+            return Err("网络设置已被其他页面修改，请重新载入后再保存");
+        }
+        cfg.configure(fields)?;
         cfg.save(root).map_err(|_| "无法保存网络配置")?;
+        cfg = Settings::load(root)?;
         let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         CLIENTS.lock().unwrap().clear();
         API_POOL.reset(generation);
@@ -1030,6 +1053,39 @@ fn proxy_credentials_bound_and_private() {
         .unwrap();
     cfg.save(&root).unwrap();
     assert!(Settings::load(&root).unwrap().password.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn stale_network_forms_never_replace_saved_credentials() {
+    let root = std::env::temp_dir().join(format!("network-draft-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let mut cfg = Settings::load(&root).unwrap();
+    let initial = cfg.rev.clone();
+    // Set up a second tab's save without resetting the process-global
+    // Workshop generation while other tests have active plans.
+    cfg.set_proxy(
+        "http://proxy:80",
+        Some(r#"{"user":"test","password":"mock-password"}"#),
+    )
+    .unwrap();
+    cfg.save(&root).unwrap();
+    let current = Settings::load(&root).unwrap();
+    let updated = request(&root, "network").unwrap();
+    assert!(!updated.contains("mock-password"));
+    assert_ne!(current.rev, initial);
+    assert!(updated.contains(&current.rev));
+    for verb in ["save", "configure"] {
+        for stale in [
+            format!("{verb}\n{initial}\n\nkeep\n1\nsmart\n60\n1"),
+            format!("{verb}\n\nkeep\n1\nsmart\n60\n1"),
+        ] {
+            assert!(request(&root, &stale).is_err());
+            let cfg = Settings::load(&root).unwrap();
+            assert_eq!(cfg.rev, current.rev);
+            assert_eq!(cfg.password, "mock-password");
+        }
+    }
     fs::remove_dir_all(root).unwrap();
 }
 

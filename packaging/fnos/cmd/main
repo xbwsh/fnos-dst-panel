@@ -28,11 +28,14 @@ stop_one() {
     fi
     rm -f -- "$1.pid"
 }
+# Record only the process created by this invocation, never a reused PID.
 start_one() {
+    started_pid=
     if healthy "$1"; then return 0; fi
     if owned "$1"; then report "$1 正在运行，但健康检查失败"; return 1; fi
     nohup "$bin/$1" </dev/null >>"$1.log" 2>&1 9>&- &
-    echo "$!" > "$1.pid"
+    started_pid=$!
+    echo "$started_pid" > "$1.pid"
     for i in {1..40}; do
         sleep .1
         if healthy "$1"; then return 0; fi
@@ -42,33 +45,41 @@ start_one() {
     stop_one "$1"
     return 1
 }
+# Rollback of a newly started daemon must respect the same barriers as stop.
+drain_tasks() {
+    : > .stopping
+    trap 'rm -f -- .stopping' EXIT
+    exec 7>> "$TRIM_PKGVAR/archive.lock"
+    if ! flock -w 45 7; then
+        report "存档任务尚未完成，已取消停用。请等待备份、导入或恢复结束后再试"
+        return 1
+    fi
+    exec 8>> "$TRIM_PKGVAR/steam.lock"
+    if ! flock -w 45 8; then
+        report "房间或下载任务尚未退出，请在面板检查日志后重试"
+        return 1
+    fi
+}
 case "${1:-}" in
     status) healthy dst-daemon && healthy dst-panel && exit 0; exit 3;;
     start|stop)
         exec 9>> lifecycle.lock
         flock -w 10 9 || exit 1
         if [ "$1" = stop ]; then
-            : > .stopping
-            trap 'rm -f -- .stopping' EXIT
-            # Retain both exclusive locks until both services have exited.
-            # A timeout aborts the stop; the EXIT trap resumes all schedulers.
-            exec 7>> "$TRIM_PKGVAR/archive.lock"
-            if ! flock -w 45 7; then
-                report "存档任务尚未完成，已取消停用。请等待备份、导入或恢复结束后再试"
-                exit 1
-            fi
-            exec 8>> "$TRIM_PKGVAR/steam.lock"
-            if ! flock -w 45 8; then
-                report "房间或下载任务尚未退出，请在面板检查日志后重试"
-                exit 1
-            fi
+            drain_tasks
             stop_one dst-panel
             stop_one dst-daemon
         else
             rm -f -- .stopping
             start_one dst-daemon
+            created_daemon=$started_pid
             if ! start_one dst-panel; then
-                stop_one dst-daemon
+                if [ -n "$created_daemon" ] && owned dst-daemon && [ "$pid" = "$created_daemon" ]; then
+                    drain_tasks
+                    if owned dst-daemon && [ "$pid" = "$created_daemon" ]; then
+                        stop_one dst-daemon
+                    fi
+                fi
                 exit 1
             fi
         fi;;

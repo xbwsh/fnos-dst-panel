@@ -181,7 +181,10 @@ fn main() {
                 "fake-token",
             ]
             .join("\n");
-            let response = store(&body, 200);
+            let receipt = store(&format!("commit\n{body}"), 200);
+            assert!(receipt.contains(r#"{"protocol":1,"saved":true}"#));
+            assert!(!receipt.contains("\"rooms\""));
+            let response = request(rooms, admin, 200);
             assert!(response.contains("\"port\":10999") && !response.contains("fake-"));
             assert!(root.join("Caves/worldgenoverride.lua").is_file());
             let rev = response
@@ -444,9 +447,22 @@ fn main() {
         let base = PathBuf::from(env::var_os("TRIM_PKGVAR").unwrap());
         let exe = base.join("installs/vanilla/bin64/dontstarve_dedicated_server_nullrenderer_x64");
         if std::path::Path::new("/browse-fixture").exists() {
-            store("catalog\nsave\nhttp://invalid/path:80\nkeep", 409);
+            let network_rev = |body: &str| {
+                body.split_once("\"rev\":\"")
+                    .unwrap()
+                    .1
+                    .split('"')
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            };
+            let initial = network_rev(&store("catalog\nnetwork", 200));
+            store(
+                &format!("catalog\nsave\n{initial}\nhttp://invalid/path:80\nkeep"),
+                409,
+            );
             let cfg = store(
-                "catalog\nsave\nsocks5h://proxy.test:1080\n0123456789abcdef0123456789abcdef",
+                &format!("catalog\nsave\n{initial}\nsocks5h://proxy.test:1080\n0123456789abcdef0123456789abcdef"),
                 200,
             );
             assert!(cfg.contains("\"hasKey\":true") && !cfg.contains("abcdef"));
@@ -456,9 +472,20 @@ fn main() {
                     && old.contains("\"dns\":\"smart\"")
                     && !old.contains("abcdef")
             );
-            store("catalog\nconfigure\n\nkeep\n1\ninvalid\n30\n1", 409);
+            let current = network_rev(&old);
+            assert_ne!(initial, current);
+            store(
+                &format!("catalog\nconfigure\n{initial}\n\nkeep\n1\nsmart\n60\n1"),
+                409,
+            );
+            store("catalog\nsave\n\nkeep", 409);
+            assert_eq!(network_rev(&store("catalog\nnetwork", 200)), current);
+            store(
+                &format!("catalog\nconfigure\n{current}\n\nkeep\n1\ninvalid\n30\n1"),
+                409,
+            );
             let response = store(
-                "catalog\nconfigure\nhttp://127.0.0.1:1\n\n1\nsystem\n0\n0",
+                &format!("catalog\nconfigure\n{current}\nhttp://127.0.0.1:1\n\n1\nsystem\n0\n0"),
                 200,
             );
             assert!(response.contains("\"hasKey\":false") && response.contains("\"interval\":0"));
@@ -480,7 +507,11 @@ fn main() {
                     && !status.contains("关键词 API"),
                 "{status}"
             );
-            store("catalog\nconfigure\n\n\n1\nsmart\n30\n1", 200);
+            let latest = network_rev(&status);
+            store(
+                &format!("catalog\nconfigure\n{latest}\n\n\n1\nsmart\n30\n1"),
+                200,
+            );
             println!("CATALOG_OK");
         }
         let script = base.join("steamcmd/steamcmd.sh");

@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import {computed,watch,onMounted,onBeforeUnmount,ref} from 'vue'
+import {inject,computed,watch,onMounted,onBeforeUnmount,ref} from 'vue'
 import {NSelect,NButton,NInput,NSwitch,NCheckbox} from 'naive-ui'
 import {Activity,Globe,Server,KeyRound,ArrowRight,SlidersHorizontal,ShieldCheck} from '@lucide/vue'
 import {postRoom} from '../api'
+import {controlsKey} from '../management/context'
+const controls=inject(controlsKey)!
+const conflict=ref(false)
 interface NodeInfo{ip:string,dns:string,ms:number,failed:boolean}
 interface Service{label:string,host:string,route:string,ms:number,error:string,at:number,nodes:NodeInfo[]}
-interface Config{proxy:string,proxyUser?:string,hasProxyPassword?:boolean,hasKey:boolean,enabled:boolean,dns:string,interval:number,failover:boolean}
-const defaults:Config={proxy:'',hasKey:false,enabled:true,dns:'smart',interval:30,failover:true}
+interface Config{rev:string;proxy:string,proxyUser?:string,hasProxyPassword?:boolean,hasKey:boolean,enabled:boolean,dns:string,interval:number,failover:boolean}
+const defaults:Config={rev:'',proxy:'',hasKey:false,enabled:true,dns:'smart',interval:30,failover:true}
 const cfg=ref({...defaults}),saved=ref({...defaults}),key=ref(''),clearKey=ref(false)
 const rows=ref<Service[]>([]),ready=ref(false),busy=ref(false),running=ref(false),error=ref(''),note=ref('')
 const dns=ref('smart'),custom=ref('')
@@ -77,6 +80,7 @@ function apply(v:Config){
   auth.value=!!v.hasProxyPassword;user.value=v.proxyUser??'';password.value=''
   result.value='';problem.value=''
   ready.value=true
+  conflict.value=false
 }
 function monitor(v:{services:Service[],running:boolean}){
   rows.value=v.services;running.value=v.running
@@ -88,9 +92,19 @@ async function load(first:boolean){
   try{
     const v=await postRoom('catalog\nnetwork')
     if(disposed||busy.value)return
-    if(first)apply(v.config)
+    if(first){
+      apply(v.config)
+      error.value=note.value=''
+    }else if(v.config.rev!==saved.value.rev){
+      if(dirty.value||testing.value)conflict.value=true
+      else apply(v.config)
+    }
     monitor(v)
   }catch(e){error.value=(e as Error).message;running.value=false}
+}
+async function reloadSettings(){
+  if(dirty.value&&!await controls.requestConfirm('重新载入网络设置','此页未保存的修改将被舍弃，已保存的设置不受影响。','重新载入'))return
+  if(!disposed)await load(true)
 }
 async function run(save:boolean){
   if(busy.value)return
@@ -101,13 +115,14 @@ async function run(save:boolean){
       validateProxy()
       const d=dns.value==='custom'?custom.value.trim():dns.value
       if(!d||/[\r\n]/.test(d+proxy.value+key.value))throw Error('请检查 DNS、代理和密钥格式')
-      const v=await postRoom(['catalog','configure',proxy.value,clearKey.value?'':key.value.trim()||'keep',cfg.value.enabled?'1':'0',d,String(cfg.value.interval),cfg.value.failover?'1':'0',credentials.value].join('\n'))
+      const v=await postRoom(['catalog','configure',saved.value.rev,proxy.value,clearKey.value?'':key.value.trim()||'keep',cfg.value.enabled?'1':'0',d,String(cfg.value.interval),cfg.value.failover?'1':'0',credentials.value].join('\n'))
       apply(v.config);monitor(v);note.value='已保存。下一次查询会重新选择线路。'
     }else{
       monitor(await postRoom('catalog\ndiagnose'))
     }
   }catch(e){
     error.value=(e as Error).message
+    if(error.value.includes('网络设置已被其他页面修改'))conflict.value=true
     if(!disposed)timer=setTimeout(()=>load(false),5000)
   }finally{busy.value=false}
 }
@@ -123,8 +138,12 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(timer)})
       </div>
       <NButton type="primary" :disabled="!ready||busy||dirty" :loading="running" @click="run(false)">{{running?'正在检测':'检测 NAS 网络'}}</NButton>
     </article>
-    <p v-if="error" role="alert" class="warn">{{error}} <button v-if="!ready" @click="load(true)">重试</button></p>
-    <p v-if="dirty">请先保存设置，再按新配置检测。</p>
+    <p v-if="error&&!conflict" role="alert" class="warn">{{error}} <button v-if="!ready" @click="load(true)">重试</button></p>
+    <div v-if="conflict" class="line warn" role="alert">
+      其他页面已修改网络设置，本页草稿已保留。请重新载入最新设置后再编辑。
+      <NButton size="small" :disabled="busy||testing" @click="reloadSettings">重新载入设置</NButton>
+    </div>
+    <p v-else-if="dirty">请先保存设置，再按新配置检测。</p>
     <p v-else-if="note" role="status">{{note}}</p>
     <div class="services">
       <article v-for="(row,i) in rows" :key="row.label">
@@ -215,7 +234,7 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(timer)})
         <RouterLink to="/mods">返回模组管理 <ArrowRight :size="16"/></RouterLink>
         <div class="line">
           <small v-if="dirty" role="status" :class="{warn:clearKey}">{{clearKey?'保存后将无法按名称搜索或查看排行':'有未保存的更改'}}</small>
-          <NButton type="primary" :disabled="busy||testing||!dirty||running" @click="run(true)">保存网络设置</NButton>
+          <NButton type="primary" :disabled="busy||testing||!dirty||running||conflict" @click="run(true)">保存网络设置</NButton>
         </div>
       </div>
     </article>

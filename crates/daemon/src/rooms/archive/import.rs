@@ -97,6 +97,18 @@ impl Extract {
 pub(super) fn check_export(path: &Path) -> Result<()> {
     unpack(disk(fs::File::open(path))?, None, true)
 }
+// A compressed package beyond the upload limit is still useful locally.
+// Never let the size check mask a structural error on automatic rotation.
+pub(super) fn check_replacement(path: &Path) -> Result<&'static str> {
+    match check_export(path) {
+        Ok(()) => Ok(""),
+        Err(UPLOAD) => {
+            unpack(disk(fs::File::open(path))?, None, false)?;
+            Ok(UPLOAD)
+        }
+        Err(e) => Err(e),
+    }
+}
 fn unpack(input: fs::File, dir: Option<&Path>, external: bool) -> Result<()> {
     use std::io::{BufReader, Seek};
     if external && disk(input.metadata())?.len() > FILE {
@@ -156,7 +168,7 @@ fn unpack(input: fs::File, dir: Option<&Path>, external: bool) -> Result<()> {
     if state.found.is_empty() {
         return Err(INVALID);
     }
-    if external && state.found != state.identified {
+    if (external || dir.is_none()) && state.found != state.identified {
         return Err(if state.identified.is_empty() && state.found.len() == 2 {
             "地面和洞穴均缺少有效索引或数字快照"
         } else if state.found.contains("Master") && !state.identified.contains("Master") {

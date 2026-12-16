@@ -1,5 +1,8 @@
 mod import;
 mod plan;
+mod retention;
+#[cfg(test)]
+mod retention_tests;
 use super::*;
 use json::object;
 use std::{collections::BTreeMap, process::Command, sync::Mutex};
@@ -8,7 +11,7 @@ const BAD: &str = "备份损坏或校验失败，未替换存档";
 const BUSY: &str = "正在处理存档，请稍后再试";
 const MAX_BACKUPS: usize = 500;
 const FULL: &str = "已满 500 份，请先下载并清理旧备份，为新备份或保护备份留出位置";
-static JOBS: Mutex<BTreeMap<u16, (&'static str, &'static str)>> = Mutex::new(BTreeMap::new());
+static JOBS: Mutex<BTreeMap<u16, (&'static str, &'static str, bool)>> = Mutex::new(BTreeMap::new());
 
 fn valid(key: &str) -> bool {
     key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit())
@@ -71,35 +74,67 @@ fn digest(dir: &Path) -> Result<String> {
 fn sync(dir: &Path) -> Result<()> {
     disk(fs::File::open(dir).and_then(|f| f.sync_all()))
 }
+fn replace_file(base: &Path, name: &str, temp: &str, data: &str) -> Result<()> {
+    let pending = base.join(temp);
+    if pending.is_file() && !pending.is_symlink() {
+        disk(fs::remove_file(&pending))?
+    }
+    write(pending.clone(), data)?;
+    disk(fs::rename(pending, base.join(name)))?;
+    sync(base)
+}
+pub(super) fn ensure_deletable(base: &Path) -> Result<()> {
+    if !folder(base)? {
+        return Ok(());
+    }
+    for ent in disk(fs::read_dir(base))? {
+        let ent = disk(ent)?;
+        if valid(&ent.file_name().to_string_lossy()) {
+            if !folder(&ent.path())? {
+                return Err(BAD);
+            }
+            if retention::locked(&ent.path())? {
+                return Err("房间含锁定备份，请在存档管理中解锁后再删除房间");
+            }
+        }
+    }
+    Ok(())
+}
 fn clear(p: &Path) -> Result<()> {
     if folder(p)? {
         disk(fs::remove_dir_all(p))?
     }
     Ok(())
 }
+#[cfg(test)]
 fn create(base: &Path, world: &Path, auto: bool) -> Result<()> {
     create_kind(base, world, if auto { "protect" } else { "manual" })
 }
 fn create_kind(base: &Path, world: &Path, kind: &str) -> Result<()> {
-    publish(base, world, kind, || Ok(()))
+    publish(base, world, kind, None, || Ok(())).map(drop)
 }
 fn publish(
     base: &Path,
     world: &Path,
     kind: &str,
+    preserve: Option<&str>,
     check: impl FnOnce() -> Result<()>,
-) -> Result<()> {
+) -> Result<String> {
+    retention::resume(base)?;
     let auto = kind == "protect";
     let before = plan::fingerprint(world)?;
     let paths = saves(world)?;
     if paths.is_empty() {
         return if auto {
-            Ok(())
+            Ok(String::new())
         } else {
             Err("尚无存档，请先进入世界并正常保存后停服")
         };
     }
-    let rotation = plan::rotation(base, kind == "scheduled")?;
+    if kind == "scheduled" && !paths.iter().any(|p| p == "Master/save") {
+        return Err("未找到地面存档，已保留原备份，请检查世界文件");
+    }
+    let rotation = retention::rotation(base, kind, preserve)?;
     let stage = base.join(".writing");
     clear(&stage)?;
     private_dir(&stage)?;
@@ -132,34 +167,24 @@ fn publish(
         .map_err(|_| IO)?
         .as_secs();
     let key = generation()?;
-    let issue = match import::check_export(&file) {
-        Err(e) if e == IO || e == BAD => return Err(e),
-        Err(reason) => reason,
-        Ok(()) => "",
+    let issue = if kind == "scheduled" || !rotation.is_empty() {
+        import::check_replacement(&file)?
+    } else {
+        match import::check_export(&file) {
+            Err(e) if e == IO || e == BAD => return Err(e),
+            Err(reason) => reason,
+            Ok(()) => "",
+        }
     };
-    let info = object! {id:key.as_str(),at:at,auto:auto,kind:kind,master:paths.iter().any(|s|s.starts_with("Master")),caves:paths.iter().any(|s|s.starts_with("Caves")),bytes:disk(file.metadata())?.len(),sha256:digest(&stage)?,importIssue:issue};
+    let info = object! {id:key.as_str(),at:at,auto:auto,kind:kind,master:paths.iter().any(|s|s.starts_with("Master")),caves:paths.iter().any(|s|s.starts_with("Caves")),bytes:disk(file.metadata())?.len(),sha256:digest(&stage)?,importIssue:issue,fingerprint:format!("{before:016x}")};
     write(stage.join("info"), &info.dump())?;
     sync(&stage)?;
     check()?;
+    retention::stage(base, &info, &rotation)?;
     disk(fs::rename(stage, base.join(&key)))?;
     sync(base)?;
-    if rotation.is_empty() {
-        return Ok(());
-    }
-    // A failed publication never costs the previous good backup. Re-read
-    // the durable record and verify the actual digest before pruning.
-    let published = self::info(base, &key)?;
-    if published["sha256"] != digest(&base.join(&key))?.as_str() {
-        return Err(BAD);
-    }
-    for old in rotation {
-        if self::info(base, &old)?["kind"] != "scheduled" {
-            return Err(BAD);
-        }
-        fs::remove_dir_all(base.join(old))
-            .map_err(|_| "新备份已保留，清理旧定时备份失败，请检查权限并手动清理")?;
-    }
-    sync(base)
+    retention::resume(base)?;
+    Ok(key)
 }
 fn info(base: &Path, key: &str) -> Result<json::JsonValue> {
     let dir = base.join(key);
@@ -181,20 +206,22 @@ fn info(base: &Path, key: &str) -> Result<json::JsonValue> {
 fn check_old(base: &Path, key: &str) -> Result<()> {
     let mut data = info(base, key)?;
     let dir = base.join(key);
-    if digest(&dir)? != data["sha256"].as_str().ok_or(BAD)? {
-        return Err(BAD);
-    }
-    let issue = import::check_export(&dir.join("world.tar.gz"))
-        .err()
-        .unwrap_or("");
+    let damaged = digest(&dir)? != data["sha256"].as_str().ok_or(BAD)?;
+    let issue = if damaged {
+        "备份文件校验值不符，请勿恢复"
+    } else {
+        import::check_export(&dir.join("world.tar.gz"))
+            .err()
+            .unwrap_or("")
+    };
     data["importIssue"] = issue.into();
-    let temp = dir.join(".info-check");
-    if temp.is_file() {
-        disk(fs::remove_file(&temp))?;
+    data["damaged"] = damaged.into();
+    replace_file(&dir, "info", ".info-check", &data.dump())?;
+    if damaged {
+        Err(BAD)
+    } else {
+        Ok(())
     }
-    write(temp.clone(), &data.dump())?;
-    disk(fs::rename(temp, dir.join("info")))?;
-    sync(&dir)
 }
 
 // A directory rename commits the pair. Until then old directories win, even after daemon restart.
@@ -260,7 +287,7 @@ fn restore(base: &Path, world: &Path, key: &str) -> Result<()> {
     let data = info(base, key)?;
     // Avoid a costly unpack when there is no slot for the mandatory
     // protection copy. An empty target still needs no protection backup.
-    if let Err(e) = plan::rotation(base, false) {
+    if let Err(e) = retention::rotation(base, "protect", Some(key)) {
         if e != FULL || !saves(world)?.is_empty() {
             return Err(e);
         }
@@ -293,7 +320,7 @@ fn restore(base: &Path, world: &Path, key: &str) -> Result<()> {
     {
         return Err(BAD);
     }
-    create(base, world, true)?;
+    publish(base, world, "protect", Some(key), || Ok(()))?;
     let tx = base.join(".restore");
     private_dir(&tx)?;
     sync(base)?;
@@ -344,13 +371,18 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
     private_dir(&base)?;
     let world = world_path(root, id)?;
     let mut jobs = JOBS.lock().unwrap();
-    let (task, message) = jobs.get(&id).copied().unwrap_or_default();
+    let (task, message, failed) = jobs.get(&id).copied().unwrap_or_default();
     if *op == "list" {
         let mut items = vec![];
         for ent in disk(fs::read_dir(&base))? {
             let key = disk(ent)?.file_name().to_string_lossy().into_owned();
             if valid(&key) {
-                items.push(info(&base, &key).unwrap_or_else(|_| object! {id:key,broken:true}));
+                let dir = base.join(&key);
+                let mut item = info(&base, &key).unwrap_or_else(|_| object! {id:key,broken:true});
+                item["locked"] = (!matches!(folder(&dir), Ok(true))
+                    || retention::locked(&dir).unwrap_or(true))
+                .into();
+                items.push(item);
             }
         }
         items.sort_by_key(|row| std::cmp::Reverse(row["at"].as_u64()));
@@ -359,13 +391,18 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
         } else {
             vec![]
         };
-        return Ok(object! {protocol:1,items:items,task:task,message:message,schedule:plan::load(&base),snapshots:snapshots}.dump());
+        return Ok(object! {protocol:1,items:items,task:task,message:message,failed:failed,schedule:plan::load(&base),snapshots:snapshots}.dump());
     }
     if !task.is_empty() {
         return Err(BUSY);
     }
-    if *op == "schedule" {
-        plan::configure(&base, key)?;
+    if matches!(*op, "schedule" | "repair") {
+        plan::configure(&base, key, *op == "repair")?;
+        return Ok(object! {protocol:1,saved:true}.dump());
+    }
+    if matches!(*op, "lock" | "unlock") && valid(key) {
+        retention::set_lock(&base.join(key), *op == "lock")?;
+        jobs.remove(&id);
         return Ok(object! {protocol:1,saved:true}.dump());
     }
     let mut source = None;
@@ -376,6 +413,7 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
         "restore" if valid(key) => "恢复",
         "check" if valid(key) => "检查导入兼容性",
         "due" if plan::due(&plan::load(&base)) => "定时备份",
+        "resume" if key.is_empty() && retention::pending(&base) => "恢复备份轮换",
         "import" if valid(key) => {
             let dir = root.parent().ok_or(IO)?.join("archive-inbox");
             let file = dir.join(key);
@@ -416,7 +454,9 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
             if !folder(&dir)? {
                 return Err(BAD);
             }
+            retention::ensure_unlocked(&dir)?;
             disk(fs::remove_dir_all(dir))?;
+            sync(&base)?;
             jobs.remove(&id);
             return Ok(object! {protocol:1,deleted:true}.dump());
         }
@@ -440,7 +480,7 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
         .map_err(|_| "无法取得存档锁，请检查应用状态和磁盘空间")?;
     let operation = op.to_string();
     let key = key.to_string();
-    jobs.insert(id, (task, ""));
+    jobs.insert(id, (task, "", false));
     if std::thread::Builder::new()
         .spawn(move || {
             let _guard = guard;
@@ -450,9 +490,11 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
                 }
                 Ok(())
             };
+            let mut scheduled = "";
             let result = match operation.as_str() {
-                "create" => publish(&base, &world, "manual", check),
-                "due" => plan::run(&base, &world, check),
+                "create" => publish(&base, &world, "manual", None, check).map(drop),
+                "due" => plan::run(&base, &world, check).map(|msg| scheduled = msg),
+                "resume" => retention::resume(&base),
                 "check" => check_old(&base, &key),
                 "restore" => restore(&base, &world, &key),
                 "rewind" => plan::rewind(&base, &world, id, count),
@@ -470,10 +512,11 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
                 let _ = fs::remove_file(p);
             }
             let _ = clear(&base.join(".writing"));
-            let status = match rollback(&base, &world)
+            let cleanup = rollback(&base, &world)
                 .and_then(|_| clear(&base.join(".restored")))
-                .and_then(|_| clear(&base.join(".unpack")))
-            {
+                .and_then(|_| clear(&base.join(".unpack")));
+            let failed = result.is_err() || cleanup.is_err();
+            let status = match cleanup {
                 Err(_) => "清理或回滚未完成，请检查磁盘并刷新",
                 Ok(()) => result.err().unwrap_or(match operation.as_str() {
                     "restore" => "恢复完成，请核对模组后再启动",
@@ -481,11 +524,12 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
                     "import" => "已导入为本地备份，尚未替换当前世界",
                     "migrate" => "已复制为本地备份，尚未替换当前世界",
                     "rewind" => "回档指令已写入地面控制台，请进游戏核对进度",
-                    "due" => "定时备份完成",
+                    "due" => scheduled,
+                    "resume" => "备份轮换已恢复",
                     _ => "备份完成",
                 }),
             };
-            JOBS.lock().unwrap().insert(id, ("", status));
+            JOBS.lock().unwrap().insert(id, ("", status, failed));
         })
         .is_err()
     {
@@ -616,6 +660,10 @@ fn archive_commands() {
 #[cfg(test)]
 mod transfer_tests {
     use super::*;
+    fn configure(base: &Path, key: &str) -> Result<()> {
+        let current = plan::load(base);
+        plan::configure(base, &format!("{key}:{}", current["rev"]), false)
+    }
     fn zip_fixture(file: &Path, names: &[&str]) {
         let mut z = zip::ZipWriter::new(fs::File::create(file).unwrap());
         for name in names {
@@ -701,7 +749,7 @@ mod transfer_tests {
         private_dir(&base).unwrap();
         private_dir(&world.join("Master/save")).unwrap();
         write(world.join("Master/save/shardindex"), "test").unwrap();
-        plan::configure(&base, "1:1").unwrap();
+        configure(&base, "1:1").unwrap();
         for i in 1..=MAX_BACKUPS {
             let id = format!("{i:032x}");
             let path = base.join(&id);
@@ -741,9 +789,12 @@ mod transfer_tests {
         assert_eq!(items.iter().filter(|v| v["kind"] == "scheduled").count(), 1);
         // The total quota is still enforced if configured retention exceeds
         // the number of slots left by non-scheduled records.
-        plan::configure(&base, "1:7").unwrap();
+        configure(&base, "1:7").unwrap();
         plan::run(&base, &world, || Ok(())).unwrap();
-        assert_eq!(plan::rotation(&base, true).unwrap().len(), 1);
+        assert_eq!(
+            retention::rotation(&base, "scheduled", None).unwrap().len(),
+            1
+        );
         clear(&root).unwrap();
     }
     #[test]
@@ -819,9 +870,9 @@ mod transfer_tests {
         private_dir(&base).unwrap();
         private_dir(&world.join("Master/save")).unwrap();
         write(world.join("Master/save/shardindex"), "test").unwrap();
-        plan::configure(&base, "1:1").unwrap();
+        configure(&base, "1:1").unwrap();
         assert!(!plan::due(&plan::load(&base)));
-        assert!(plan::configure(&base, "1:0").is_err());
+        assert!(configure(&base, "1:0").is_err());
         create(&base, &world, false).unwrap();
         create(&base, &world, true).unwrap();
         plan::run(&base, &world, || Ok(())).unwrap();
@@ -838,7 +889,7 @@ mod transfer_tests {
             cfg["next"].as_u64().unwrap() - cfg["last"].as_u64().unwrap(),
             3600
         );
-        plan::configure(&base, "0:1").unwrap();
+        configure(&base, "0:1").unwrap();
         assert_eq!(plan::load(&base)["next"], 0);
         clear(&root).unwrap()
     }

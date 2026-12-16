@@ -28,6 +28,7 @@ const context={
   },clearTimeout(){poll=null},setTimeout(fn){poll=fn},
   fetch:async(url,opts)=>{
     calls.push([url,opts])
+    if(opts?.body?.startsWith?.('commit\n'))return {status:200,ok:true,headers:{get:()=> 'application/json'},json:async()=>({protocol:1,saved:true})}
     return {status:200,ok:true,headers:{get:()=> 'application/json'},json:async()=>response}
   }
 }
@@ -139,7 +140,7 @@ assert.equal(nodes.fallbackLabel.hidden,true)
 nodes.roomName.value='测试'
 nodes.autoRestart.checked=true
 await nodes.roomForm.onsubmit({preventDefault(){}})
-assert.ok(calls.at(-1)[1].body.startsWith('auto\n0\n'))
+assert.ok(calls.at(-1)[1].body.startsWith('commit\nauto\n0\n'))
 assert.equal(calls.at(-1)[1].body.split('\n').slice(-2).join('\n'),'global\n')
 controls.editRoom({id:1,rev:"abc",name:"旧房间",token:true,shared:false})
 assert.equal(nodes.tokenMode.value,'own')
@@ -181,18 +182,18 @@ nodes.runtimeEngine.onchange()
 assert.equal(nodes.fallbackLabel.hidden,false)
 nodes.roomName.value='LuaJIT'
 await nodes.roomForm.onsubmit({preventDefault(){}})
-assert.ok(calls.at(-1)[1].body.startsWith('jit\n0\n'))
+assert.ok(calls.at(-1)[1].body.startsWith('commit\njit\n0\n'))
 nodes.runtimeEngine.value='starvejit'
 nodes.runtimeEngine.onchange()
 assert.equal(nodes.jitOptions,undefined)
 assert.equal(nodes.fallbackLabel.hidden,false)
 await nodes.roomForm.onsubmit({preventDefault(){}})
-assert.ok(calls.at(-1)[1].body.startsWith('starvejit\n0\n'))
+assert.ok(calls.at(-1)[1].body.startsWith('commit\nstarvejit\n0\n'))
 nodes.runtimeEngine.value='jit'
 nodes.runtimeEngine.onchange()
 nodes.jitFallback.checked=false
 await nodes.roomForm.onsubmit({preventDefault(){}})
-assert.ok(calls.at(-1)[1].body.startsWith('strict\n0\n'))
+assert.ok(calls.at(-1)[1].body.startsWith('commit\nstrict\n0\n'))
 controls.editRoom({id:1,rev:"abc",name:"已有房间",jit:true,fallback:false,jitOptions:"00101"})
 assert.equal(nodes.runtimeEngine.value,'jit')
 assert.equal(nodes.jitFallback.checked,false)
@@ -202,7 +203,7 @@ nodes.runtimeEngine.value='lua'
 nodes.runtimeEngine.onchange()
 assert.equal(nodes.fallbackLabel.hidden,true)
 await nodes.roomForm.onsubmit({preventDefault(){}})
-assert.ok(calls.at(-1)[1].body.startsWith('1\nabc\n'))
+assert.ok(calls.at(-1)[1].body.startsWith('commit\n1\nabc\n'))
 console.log('Engine UI OK')
 const room={id:1,rev:'abc',phase:'running',name:'松林小屋',token:true}
 response={rooms:[room],globalRev:'revision1'}
@@ -277,6 +278,35 @@ for(const [mode,overrides] of Object.entries(modeOverrides)){
  assert.equal(preview.count,0)
  console.log(mode,checked.size,'world defaults and spinner bounds OK')
 }
+for(const lockM of [true,false]){
+  for(const [initial,other,custom] of [
+    ['survival','endless','portalresurection=always,resettime=none'],
+    ['endless','survival','portalresurection=none,resettime=default'],
+    ['survival','wilderness','spawnmode=scatter,ghostenabled=none'],
+    ['wilderness','survival','spawnmode=fixed,ghostenabled=always'],
+    ['endless','wilderness','spawnmode=scatter'],
+    ['wilderness','endless','spawnmode=fixed']
+  ]){
+    controls.editRoom({...room,phase:'',mode:initial,lockM,caves:true,worldM:custom})
+    nodes.tabReview.onclick()
+    const before=preview.worldM
+    assert.equal(before.split(',').length,custom.split(',').length)
+    for(const mode of [other,initial]){
+      nodes.tabRoom.onclick()
+      nodes.roomMode.value=mode
+      nodes.roomMode.onchange()
+      nodes.tabReview.onclick()
+    }
+    assert.equal(preview.worldM,before)
+    await nodes.roomForm.onsubmit({preventDefault(){}})
+    assert.equal(calls.at(-1)[1].body.split('\n')[2],before)
+  }
+}
+controls.sync({rooms:[room],workshop:{items:[{id:'42',ready:true}]}})
+controls.editRoom({...room,phase:'',modsM:['42'],modsC:['42'],modOptions:{shared:{42:{count:3}}}})
+await nodes.roomForm.onsubmit({preventDefault(){}})
+assert.deepEqual(JSON.parse(calls.at(-1)[1].body.split('\n')[2]),{shared:{42:{count:3}}})
+console.log('Mode round trips and compact mod options OK')
 const worldRoom={...room,phase:'',lockM:true,caves:true,worldM:'world_size=huge'}
 controls.editRoom(worldRoom)
 nodes.tabM.onclick()
@@ -321,7 +351,7 @@ await uploadWorld({day:'xxx'})
 assert.match(nodes.worldFeedback.textContent,/取值/)
 response={rooms:[room],nextPort:10999}
 await nodes.roomForm.onsubmit({preventDefault(){}})
-assert(calls.at(-1)[1].body.startsWith('world\nworld_size=huge\nearthquakes=never\n'))
+assert(calls.at(-1)[1].body.startsWith('commit\nworld\nworld_size=huge\nearthquakes=never\n'))
 controls.editRoom({...worldRoom,worldM:'world_size=huge,autumn=shortseason',mode:'endless'})
 nodes.tabM.onclick()
 const rule=key=>nodes.worldGrid.children.find(n=>n.title===key).lastChild.children[1].value

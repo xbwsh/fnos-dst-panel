@@ -215,7 +215,7 @@ const inventory=computed(()=>library.value.items.map(m=>{
   const missing=deps.filter(id=>!index.value.get(id)?.ready||index.value.get(id)?.client)
   const inactive=deps.filter(id=>!missing.includes(id)&&(
     state?.master&&!room?.modsM?.includes(id)||room?.caves&&state?.cave&&!room.modsC?.includes(id)))
-  const flags={all:true,on:!!state?.enabled,off:!!state&&!state.enabled,unused:!used,updates:status(m)==='可更新',missing:!!(missing.length||inactive.length)}
+  const flags={all:true,on:!!state?.enabled,off:!!state&&!state.enabled,unused:!used,updates:status(m)==='可更新',missing:!!(m.requiresError||missing.length||inactive.length)}
   return {...m,state,references,used,missing,inactive,flags}
 }))
 const counts=computed(()=>categories.map(([key,text])=>({key,text,count:inventory.value.filter(m=>m.flags[key]).length})))
@@ -496,7 +496,7 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
         <strong>已选 {{selected.length}} 项</strong>
         <NButton size="small" :disabled="working||!editable" @click="changeMods(true)">批量启用</NButton>
         <NButton size="small" :disabled="working||!editable" @click="changeMods(false)">批量停用</NButton>
-        <NButton size="small" :disabled="working||!!queueFault||!hasKey||selected.some(m=>!m.ready||clientOnly(m.id))" @click="update(selectedIds,true)">检查前置</NButton>
+        <NButton size="small" :disabled="working||!!queueFault||!hasKey||selected.some(m=>(!m.ready&&!m.requiresError)||clientOnly(m.id))" @click="update(selectedIds,true)">检查前置</NButton>
         <NButton size="small" :disabled="working||!!queueFault||!upgrades.length" @click="update(upgrades)">批量更新 · {{upgrades.length}}</NButton>
         <NButton size="small" type="error" secondary :disabled="working||!removable.length" @click="removeSelected">批量移除 · {{removable.length}}</NButton>
         <NButton size="small" text @click="selectVisible(false)">取消选择</NButton>
@@ -522,7 +522,9 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
           <span v-if="item.missing.length" class="warn">前置缺失或不可用 · {{item.missing.map(label).join('、')}}</span>
           <span v-if="item.inactive.length" class="warn">前置未启用 · {{item.inactive.map(label).join('、')}}</span>
           <span v-if="clientOnly(item.id)" class="warn">仅客户端模组，请取消房间引用后移除。</span>
+          <span v-else-if="item.requiresError" class="warn">{{item.requiresError}}</span>
           <span v-else-if="!item.ready" class="warn">文件不完整，请停用后移除并重新下载</span>
+          <small v-else-if="item.requiresUnknown">尚无本地前置记录，可点击「检查前置」核对。</small>
         </div>
       </div>
       <div class="mod-usage">
@@ -532,7 +534,7 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
       </div>
       <small class="mod-status">{{queued(item.id)?stateText[queued(item.id)!.state]:status(item)}}</small>
       <div class="mod-actions">
-        <NButton v-if="item.ready&&!clientOnly(item.id)" class="check-requires" size="small" :loading="queued(item.id)?.state==='checking'" :disabled="!!queueFault||locked||checking||updating||!!queued(item.id)" @click="run('repair',item.id)">检查前置</NButton>
+        <NButton v-if="(item.ready||item.requiresError)&&!clientOnly(item.id)" class="check-requires" size="small" :loading="queued(item.id)?.state==='checking'" :disabled="!!queueFault||locked||checking||updating||!!queued(item.id)" @click="run('repair',item.id)">检查前置</NButton>
         <NButton v-if="!clientOnly(item.id)" size="small" :disabled="!!queueFault||locked||checking||updating||!!queued(item.id)" @click="update([item.id])">{{status(item)==='可更新'?'更新':'重新下载'}}</NButton>
         <NButton size="small" :disabled="working||item.used||!!queued(item.id)" @click="run('remove',item.id)">移除</NButton>
       </div>

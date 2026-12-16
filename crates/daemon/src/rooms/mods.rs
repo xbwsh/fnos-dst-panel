@@ -104,14 +104,10 @@ pub(super) fn summary(cfg: &Path) -> Result<String> {
             .join(","))
     };
     let data = settings(cfg)?;
-    let exposed = if data["shared"].is_object() {
-        json::object! {M:data["shared"].clone(),C:data["shared"].clone()}
-    } else {
-        data
-    };
+    // Send shared parameters once. Preserve both maps for legacy rooms.
     Ok(format!(
         r#""modOptions":{},"modsM":[{}],"modsC":[{}]"#,
-        exposed.dump(),
+        data.dump(),
         json("Master")?,
         json("Caves")?
     ))
@@ -166,6 +162,8 @@ pub(super) fn validate(base: &Path, name: &str, ids: &[String], jit: bool) -> Ac
         }
         missing.extend(
             workshop::requirements(base, id)
+                .map_err(|reason| format!("{label}模组 {id} · {reason}"))?
+                .unwrap_or_default()
                 .into_iter()
                 .filter(|dep| !ids.contains(dep)),
         );
@@ -309,6 +307,9 @@ fn selections_survive_edits_and_are_private_to_each_room() {
     assert!(send(&format!("modset\n123\n123\n{new}"))
         .unwrap_err()
         .contains("前置"));
+    std::fs::write(&required, [0xff]).unwrap();
+    let broken = send(&format!("modset\n123\n123\n{new}")).unwrap_err();
+    assert!(broken.contains("123") && broken.contains("前置记录"));
     std::fs::remove_file(required).unwrap();
     let opts = r#"{"M":{"123":{"a":false,"b":1,"c":"quote\""}},"C":{"123":{"a":true}}}"#;
     assert_eq!(
@@ -338,8 +339,8 @@ fn selections_survive_edits_and_are_private_to_each_room() {
         read(cfg.join("Master/modoverrides.lua")).unwrap()
     );
     let opts = json::parse(&response).unwrap()["rooms"][0]["modOptions"].clone();
-    assert_eq!(opts["M"]["123"]["b"], 1);
-    assert_eq!(opts["M"], opts["C"]);
+    assert_eq!(opts["shared"]["123"]["b"], 1);
+    assert_eq!(opts.len(), 1);
     let disabled = edit().replace("true\ntrue\nkeep", "true\nfalse\nkeep");
     send(&disabled).unwrap();
     assert!(!cfg.join("Caves").exists());

@@ -54,6 +54,7 @@ fn status(v: &mut J, state: &str, message: &str) {
 fn forget(v: &mut J) {
     for key in [
         "ticket",
+        "ticketRetry",
         "plan",
         "dependencies",
         "direct",
@@ -244,6 +245,7 @@ pub fn snapshot() -> String {
             .map(|v| {
                 let mut copy = v.clone();
                 copy.remove("ticket");
+                copy.remove("ticketRetry");
                 copy.remove("plan");
                 copy.remove("direct");
                 copy.remove("approved");
@@ -329,10 +331,20 @@ fn check(root: &Path, v: &mut J, plans: &mut Plans) -> R<bool> {
     }
     if v["state"] == "checking" {
         let ticket = v["ticket"].as_str().ok_or(IO)?.to_owned();
-        let mut data = parse(&catalog::request(root, &format!("poll\n{ticket}"))?)?;
+        let mut data = match catalog::request(root, &format!("poll\n{ticket}")) {
+            // A stalled dispatcher or an evicted result can still expire a
+            // ticket. Re-plan once with the original approval comparison.
+            Err(catalog::QUERY_EXPIRED) if v["ticketRetry"] != true => {
+                v["ticketRetry"] = true.into();
+                recheck(v, "前置查询已过期，正在重新检查");
+                return Ok(true);
+            }
+            other => parse(&other?)?,
+        };
         if data["pending"] == true {
             return Ok(false);
         }
+        v.remove("ticketRetry");
         if let Some(e) = data["error"].as_str() {
             status(v, "failed", e);
             return Ok(true);
@@ -386,7 +398,7 @@ fn launch(root: &Path, v: &mut J, plans: &mut Plans, guard: File) -> R<()> {
             manifest: String::new(),
             installed: update,
             requires: if update {
-                requirements(root, &id)
+                requirements(root, &id)?.unwrap_or_default()
             } else {
                 vec![]
             },
@@ -467,24 +479,25 @@ impl Queue {
     }
     fn tick(&mut self, root: &Path) -> R<()> {
         self.reconcile(root)?;
-        if stopping() || task::info() != "null" || self.rows.iter().any(|v| v["state"] == "running")
-        {
+        if stopping() {
             return Ok(());
         }
-        // Finish a pending catalog query before its result expires. Never
-        // hold steam.lock across a network request or a user confirmation.
-        let Some(mut index) = self
-            .rows
-            .iter()
-            .position(|v| v["state"] == "checking")
-            .or_else(|| {
-                self.rows.iter().position(|v| {
+        // Collect a pending HTTP result even while SteamCMD is busy. No
+        // downloads or new queries start until the maintenance task ends.
+        let mut index =
+            if let Some(i) = self.rows.iter().position(|v| v["state"] == "checking") {
+                i
+            } else {
+                if task::info() != "null" || self.rows.iter().any(|v| v["state"] == "running") {
+                    return Ok(());
+                }
+                let Some(i) = self.rows.iter().position(|v| {
                     matches!(v["state"].as_str(), Some("queued" | "ready" | "blocked"))
-                })
-            })
-        else {
-            return Ok(());
-        };
+                }) else {
+                    return Ok(());
+                };
+                i
+            };
         if self.rows[index]["mode"] == "update" && self.rows[index]["state"] != "checking" {
             match steam_guard(root, true) {
                 Ok(Some(guard)) if self.rows[index]["state"] == "ready" => {
@@ -676,6 +689,21 @@ pub fn action(root: &Path, body: &str) -> R<()> {
 }
 
 #[test]
+fn expire_ticket_rechecks_once_without_forgetting_prior_approval() {
+    let mut v = object! {id:"123",mode:"add",state:"checking",ticket:"expired",approved:true,
+    dependencies:[{id:"71",installed:false}]};
+    let mut plans = Plans::new();
+    let root = Path::new(".");
+    assert_eq!(check(root, &mut v, &mut plans), Ok(true));
+    assert_eq!(v["state"], "queued");
+    assert_eq!(v["approved"], true);
+    assert_eq!(v["dependencies"][0]["id"], "71");
+    v["state"] = "checking".into();
+    v["ticket"] = "expired-again".into();
+    assert_eq!(check(root, &mut v, &mut plans), Err(catalog::QUERY_EXPIRED));
+}
+
+#[test]
 fn pending_plans_survive_capacity_and_revalidate_before_approval() {
     let root = std::env::temp_dir().join(format!("preview-{}-{}", now(), std::process::id()));
     fs::create_dir(&root).unwrap();
@@ -860,6 +888,22 @@ echo "Success. Downloaded item $7 to mock"
     assert!(action(&root, "submit\nadd\n777").is_err());
     let key = LIST.lock().unwrap().rows[3]["key"].to_string();
     submit(&format!("cancel\n{key}"));
+    pump(&root);
+    assert_eq!(LIST.lock().unwrap().rows[0]["state"], "checking");
+    task::begin("game");
+    for _ in 0..100 {
+        pump(&root);
+        if LIST.lock().unwrap().rows[0]["state"] == "waiting" {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    pump(&root);
+    let maintenance = LIST.lock().unwrap().rows.clone();
+    assert_eq!(maintenance[0]["state"], "waiting");
+    assert_eq!(maintenance[1]["state"], "queued");
+    assert!(!client.join("ids").exists());
+    task::clear();
     until(4);
     let pending = LIST.lock().unwrap().rows.clone();
     assert!(

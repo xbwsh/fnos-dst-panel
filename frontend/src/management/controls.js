@@ -303,7 +303,7 @@ async function roomsApi(body,logs=false){
  const resp=await panelFetch('/app/dstpanel/api/rooms',opts)
  if(!resp.headers.get('content-type')?.includes('application/json'))throw Error('请重新登录飞牛管理员账号')
  const d=await resp.json()
- if(!resp.ok||d.error||!Array.isArray(logs==='schema'?d.fields:logs==='players'?d.roster:logs?d.logs:d.rooms))throw Error(d.error||'房间服务暂不可用')
+ if(!resp.ok||d.error||(logs==='commit'?d.saved!==true:!Array.isArray(logs==='schema'?d.fields:logs==='players'?d.roster:logs?d.logs:d.rooms)))throw Error(d.error||'房间服务暂不可用')
  return d
 }
 async function loadRooms(){
@@ -378,8 +378,10 @@ function publishPreview(){
    count:Object.keys(m).length+Object.keys(c).length,locked:!!(editing?.lockM||editing?.lockC)})
 }
 function valuesToSave(w){
- const next={...world[w]}
+ const next=changes(w)
  if(!editing)return next
+ // Locked generation data must round-trip exactly, including explicit defaults.
+ for(const o of catalog)if(locked(w,o)&&Object.hasOwn(world[w],o.key))next[o.key]=world[w][o.key]
  const old=decodeWorld(editing['world'+w])
  for(const o of catalog){
    if(!applicable(o,w)||o.kind!=='rule')continue
@@ -409,8 +411,9 @@ function initMods(r){
  modOptions={}
  let differing=0,conflicts=0
  for(const id of modSelection){
-   const m=(master.has(id)&&r?.modOptions?.M?.[id])||{}
-   const c=(caves.has(id)&&r?.modOptions?.C?.[id])||{}
+   const opts=r?.modOptions
+   const m=(master.has(id)&&(opts?.shared??opts?.M)?.[id])||{}
+   const c=(caves.has(id)&&(opts?.shared??opts?.C)?.[id])||{}
    const keys=new Set([...Object.keys(m),...Object.keys(c)])
    if(keys.size)modOptions[id]={...c,...m}
    if(master.has(id)&&caves.has(id)){
@@ -559,7 +562,7 @@ function drawMods(){
  for(const id of modSelection)if(!items.has(id))items.set(id,{id,ready:false})
  rows.replaceChildren()
  if(!items.size)rows.textContent='还没有模组。请先前往模组库添加，返回运行概览后可继续编辑。'
- for(const {id,name,ready,client} of items.values()){
+ for(const {id,name,ready,client,requiresError} of items.values()){
    const row=document.createElement('div'),identity=document.createElement('div')
    const cover=document.createElement('div'),fallback=document.createElement('b')
    const copy=document.createElement('div'),title=document.createElement('strong'),meta=document.createElement('small')
@@ -570,6 +573,7 @@ function drawMods(){
    const warnings=[]
    if(legacyModNotes.has(id))warnings.push(legacyModNotes.get(id))
    if(client)warnings.push('仅客户端，请取消勾选')
+   else if(requiresError)warnings.push(requiresError)
    else if(!ready)warnings.push('文件缺失，请取消勾选')
    if(id==='3014076942')warnings.push('不能与 LuaJIT 同时启用')
    if(warnings.length){
@@ -621,7 +625,11 @@ function normalizeDefaults(){
    if(applicable(o,w)&&!locked(w,o)&&world[w][o.key]===official(w,o))delete world[w][o.key]
  }
 }
-el('roomMode').onchange=normalizeDefaults
+// A mode switch changes the effective defaults only. Retain explicit draft
+// values so a round trip through another mode cannot discard custom rules.
+el('roomMode').onchange=()=>{
+ if(tab==='Review'||tab==='M'||tab==='C')renderWorld()
+}
 function initWorld(r){
  ++draftId
  initMods(r)
@@ -931,9 +939,9 @@ el('roomForm').onsubmit=async e=>{
    const engine=selected==='starvejit'?(strict?'starvejit-strict\n':'starvejit\n'):selected==='jit'?(strict?'strict\n':'jit\n'):''
    const body=modsPrefix()+worldPrefix()+engine+(el('autoRestart').checked?'auto\n':'')+fields.join('\n')
    if(mergeNotice&&!await requestConfirm('合并地面和洞穴模组',mergeNotice+'保存后两个世界将使用当前勾选和参数，原有的分开设置将被替换。','合并并保存'))return
-   const list=await roomsApi(body)
-   drawRooms(list)
+   await roomsApi('commit\n'+body,'commit')
    closeEditor()
+   void refresh()
  }catch(err){put('formError',err.message)}
  finally{
    saving=false
