@@ -298,7 +298,7 @@ impl Pool {
             let t = tx.clone();
             let _ = thread::Builder::new().spawn(move || {
                 let start = Instant::now();
-                let result = client(host, Some(ip), "", 5)
+                let result = client(host, Some(ip), "", None, 5)
                     .and_then(|c| c.head(format!("https://{host}/")).send().map_err(classify));
                 let _ = t.send((
                     Node {
@@ -343,6 +343,7 @@ pub fn client(
     host: &str,
     ip: Option<IpAddr>,
     proxy: &str,
+    auth: Option<(&str, &str)>,
     secs: u64,
 ) -> Result<Client, &'static str> {
     let mut b = Client::builder()
@@ -353,7 +354,12 @@ pub fn client(
         .connect_timeout(Duration::from_secs(secs.min(8)))
         .timeout(Duration::from_secs(secs));
     if !proxy.is_empty() {
-        b = b.proxy(reqwest::Proxy::all(proxy).map_err(|_| "代理地址无效")?)
+        let mut route = reqwest::Proxy::all(proxy).map_err(|_| "代理地址无效")?;
+        if let Some((user, pass)) = auth {
+            // reqwest stores credentials via Url setters and hyper decodes escapes once.
+            route = route.basic_auth(&user.replace('%', "%25"), &pass.replace('%', "%25"));
+        }
+        b = b.proxy(route)
     } else if let Some(ip) = ip {
         b = b.resolve(host, SocketAddr::new(ip, 443))
     }
@@ -363,9 +369,17 @@ pub fn classify(e: reqwest::Error) -> &'static str {
     if e.is_timeout() {
         return "连接或响应超时";
     }
+    let mut proxy = false;
     let mut cause = std::error::Error::source(&e);
     while let Some(err) = cause {
         let text = err.to_string().to_lowercase();
+        if text.contains("proxy authorization required")
+            || text.contains("credentials not accepted")
+            || text.contains("user/pass authentication")
+            || text.contains("authentication incorrectly")
+        {
+            return "代理认证失败，请检查认证方式、用户名和密码";
+        }
         if text.contains("certificate") || text.contains("certvalid") {
             return "HTTPS 证书校验失败，请检查 NAS 时间和证书";
         }
@@ -373,12 +387,15 @@ pub fn classify(e: reqwest::Error) -> &'static str {
             return "DNS 域名解析失败";
         }
         if text.contains("proxy") || text.contains("socks") {
-            return "代理连接失败";
+            proxy = true;
         }
         if text.contains("tls") {
             return "TLS 握手失败";
         }
         cause = err.source()
+    }
+    if proxy {
+        return "代理连接失败";
     }
     if e.is_connect() {
         "无法建立连接，请检查出口或代理端口"

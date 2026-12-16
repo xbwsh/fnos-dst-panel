@@ -14,6 +14,8 @@ const LIMIT: usize = 4194304;
 struct Settings {
     key: String,
     proxy: String,
+    user: String,
+    password: String,
     policy: Policy,
 }
 fn proxy_ok(s: &str) -> bool {
@@ -26,7 +28,7 @@ fn proxy_ok(s: &str) -> bool {
     let Some((host, port)) = addr.rsplit_once(':') else {
         return false;
     };
-    matches!(scheme, "http" | "socks5h")
+    matches!(scheme, "http" | "socks5" | "socks5h")
         && host.len() <= 253
         && !host.is_empty()
         && (host.split('.').all(|label| {
@@ -55,21 +57,68 @@ impl Settings {
         Ok(cfg)
     }
     fn configure(&mut self, raw: &str) -> R<()> {
-        let mut fields = raw.splitn(3, '\n');
+        let mut fields = raw.splitn(7, '\n');
         let proxy = fields.next().unwrap_or_default();
         let key = fields.next().ok_or("网络配置不完整")?;
-        if let Some(extra) = fields.next() {
-            self.policy = Policy::parse(extra)?
+        let rest: Vec<_> = fields.collect();
+        if !rest.is_empty() {
+            if rest.len() < 4 {
+                return Err("缺少网络选项");
+            }
+            self.policy = Policy::parse(&rest[..4].join("\n"))?;
         }
+        self.set_proxy(proxy, rest.get(4).copied())?;
         self.apply(&format!("{proxy}\n{key}"))
     }
+    fn set_proxy(&mut self, proxy: &str, credentials: Option<&str>) -> R<()> {
+        if !proxy_ok(proxy) {
+            return Err("请检查代理协议、主机和端口");
+        }
+        if let Some(raw) = credentials {
+            let auth = json::parse(raw).map_err(|_| "代理认证格式无效")?;
+            let user = auth["user"].as_str().ok_or("请填写代理用户名")?;
+            if user.is_empty() {
+                if !auth["password"].is_null() {
+                    return Err("请填写代理用户名");
+                }
+                self.user.clear();
+                self.password.clear();
+            } else {
+                if proxy.is_empty()
+                    || user.len() > 255
+                    || user.chars().any(char::is_control)
+                    || (proxy.starts_with("http:") && user.contains(':'))
+                {
+                    return Err("代理用户名无效，HTTP 用户名不能含冒号");
+                }
+                if let Some(pass) = auth["password"].as_str() {
+                    if pass.is_empty() || pass.len() > 255 || pass.chars().any(char::is_control) {
+                        return Err("代理密码需为 1 至 255 字节，不能含控制字符");
+                    }
+                    self.password = pass.into();
+                } else if !auth["password"].is_null()
+                    || self.proxy != proxy
+                    || self.user != user
+                    || self.password.is_empty()
+                {
+                    return Err("请重新填写代理密码");
+                }
+                self.user = user.into();
+            }
+        } else if self.proxy != proxy {
+            self.user.clear();
+            self.password.clear();
+        }
+        self.proxy = proxy.into();
+        Ok(())
+    }
     fn view(&self) -> J {
-        object! {proxy:self.proxy.clone(),hasKey:!self.key.is_empty(),enabled:self.policy.enabled,dns:self.policy.dns.clone(),interval:self.policy.interval,failover:self.policy.failover}
+        object! {proxy:self.proxy.clone(),proxyUser:self.user.clone(),hasProxyPassword:!self.password.is_empty(),hasKey:!self.key.is_empty(),enabled:self.policy.enabled,dns:self.policy.dns.clone(),interval:self.policy.interval,failover:self.policy.failover}
     }
     fn apply(&mut self, text: &str) -> R<()> {
         let (proxy, key) = text.split_once('\n').ok_or("网络配置不完整")?;
         if !proxy_ok(proxy) {
-            return Err("代理地址应为 http://主机:端口 或 socks5h://主机:端口，不含账号和密码");
+            return Err("请检查代理协议、主机和端口");
         }
         if key != "keep" {
             if !key.is_empty() && (key.len() != 32 || !key.bytes().all(|v| v.is_ascii_hexdigit())) {
@@ -94,6 +143,10 @@ impl Settings {
             .mode(0o600)
             .open(&tmp)?;
         write!(f, "{}\n{}\n{}", self.proxy, self.key, self.policy.encode())?;
+        if !self.user.is_empty() {
+            let auth = object! {user:self.user.clone(),password:self.password.clone()};
+            write!(f, "\n{}", auth.dump())?;
+        }
         f.sync_all()?;
         fs::rename(tmp, root.join(".workshop-network"))
     }
@@ -169,12 +222,32 @@ pub fn request(root: &Path, input: &str) -> R<String> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos() as u64;
-    let query = input.to_owned();
+    let testing = if let Some(raw) = input.strip_prefix("test-proxy\n") {
+        let (proxy, auth) = raw.split_once('\n').ok_or("代理参数不完整")?;
+        if proxy.is_empty() {
+            return Err("请填写代理地址");
+        }
+        cfg.set_proxy(proxy, Some(auth))?;
+        cfg.key.clear();
+        true
+    } else {
+        false
+    };
+    let query = if testing {
+        String::new()
+    } else {
+        input.to_owned()
+    };
     let base = root.to_owned();
     let generation = GENERATION.load(Ordering::SeqCst);
     thread::Builder::new()
         .spawn(move || {
-            let data = if let Some(item) = query.strip_prefix("profile\n") {
+            let data = if testing {
+                let start = Instant::now();
+                execute(Kind::Details, "check\n3014076942", &cfg, None)
+                    .map(|_| object! {protocol:1,ms:start.elapsed().as_millis() as u64}.dump())
+                    .map_err(|e| e.message)
+            } else if let Some(item) = query.strip_prefix("profile\n") {
                 profile::load(item, &cfg, generation)
             } else if let Some(item) = query.strip_prefix("plan\n") {
                 dependencies::preview(&base, item, &cfg, generation, id)
@@ -382,7 +455,7 @@ struct Failure {
 fn fail(msg: &str) -> Failure {
     Failure {
         message: msg.to_string(),
-        retry: true,
+        retry: !msg.contains("代理认证"),
         penalize: true,
     }
 }
@@ -400,7 +473,14 @@ fn status_error(http: u16) -> Failure {
     }
 }
 fn execute(kind: Kind, query: &str, cfg: &Settings, node: Option<IpAddr>) -> Result<J, Failure> {
-    let client = network::client(API, node, &cfg.proxy, 14).map_err(fail)?;
+    let client = network::client(
+        API,
+        node,
+        &cfg.proxy,
+        (!cfg.user.is_empty()).then_some((&cfg.user, &cfg.password)),
+        14,
+    )
+    .map_err(fail)?;
     let response = build_request(&client, kind, query, cfg)
         .send()
         .map_err(|e| fail(network::classify(e)))?;
@@ -667,7 +747,7 @@ fn network_requests() {
     }
     assert!(status_error(503).retry);
     assert!(!status_error(429).retry);
-    let client = network::client(API, None, "", 3).unwrap();
+    let client = network::client(API, None, "", None, 3).unwrap();
     let req = build_request(&client, Kind::Search, "trend\n1\n中文 & #", &cfg)
         .build()
         .unwrap();
@@ -856,4 +936,74 @@ fn read_api_catalog() {
     assert_eq!(reply["rows"][0]["name"], "测试");
     assert_eq!(reply["rows"][0]["image"], "");
     assert!(parse("<html></html>", Kind::Search).is_err());
+}
+
+#[test]
+fn proxy_credentials_bound_and_private() {
+    let root = std::env::temp_dir().join(format!("proxy-cfg-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let mut cfg = Settings::default();
+    cfg.configure("http://proxy:80\nkeep\n1\nsmart\n30\n1")
+        .unwrap();
+    let auth = r#"{"user":"user","password":"p@:%40"}"#;
+    let keep = r#"{"user":"user","password":null}"#;
+    cfg.set_proxy("http://proxy:80", Some(auth)).unwrap();
+    cfg.save(&root).unwrap();
+    let mut cfg = Settings::load(&root).unwrap();
+    assert_eq!(cfg.password, "p@:%40");
+    assert!(!cfg.view().dump().contains("p@:%40") && !cfg.status().contains("p@:%40"));
+    cfg.set_proxy("http://proxy:80", Some(keep)).unwrap();
+    assert!(cfg.set_proxy("http://other:80", Some(keep)).is_err());
+    assert!(cfg
+        .set_proxy(
+            "http://proxy:80",
+            Some(r#"{"user":"other","password":null}"#)
+        )
+        .is_err());
+    cfg.set_proxy("http://proxy:80", Some(r#"{"user":"","password":null}"#))
+        .unwrap();
+    cfg.save(&root).unwrap();
+    assert!(Settings::load(&root).unwrap().password.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn workshop_proxy_handshakes() {
+    use std::net::TcpListener;
+    for scheme in ["http", "socks5", "socks5h"] {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = format!("{scheme}://{}", server.local_addr().unwrap());
+        let mock = thread::spawn(move || {
+            let (mut sock, _) = server.accept().unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+            if scheme == "http" {
+                let mut buf = Vec::new();
+                while !buf.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    sock.read_exact(&mut byte).unwrap();
+                    buf.push(byte[0]);
+                    assert!(buf.len() < 4096);
+                }
+                assert!(String::from_utf8(buf)
+                    .unwrap()
+                    .to_ascii_lowercase()
+                    .contains(&"proxy-authorization: Basic dXNlcjpwQDolNDA=".to_ascii_lowercase()));
+                sock.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
+                    .unwrap();
+            } else {
+                let mut hello = [0; 3];
+                sock.read_exact(&mut hello).unwrap();
+                assert_eq!(hello, [5, 1, 2]);
+                sock.write_all(&[5, 2]).unwrap();
+                let mut auth = [0; 13];
+                sock.read_exact(&mut auth).unwrap();
+                assert_eq!(&auth, b"\x01\x04user\x06p@:%40");
+                sock.write_all(&[1, 1]).unwrap();
+            }
+        });
+        let client = network::client(API, None, &addr, Some(("user", "p@:%40")), 5).unwrap();
+        let err = client.get("https://127.0.0.1/").send().unwrap_err();
+        mock.join().unwrap();
+        assert!(network::classify(err).contains("代理认证"), "{scheme}");
+    }
 }

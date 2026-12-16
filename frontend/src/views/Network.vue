@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import {computed,onMounted,onBeforeUnmount,ref} from 'vue'
+import {computed,watch,onMounted,onBeforeUnmount,ref} from 'vue'
 import {NSelect,NButton,NInput,NSwitch,NCheckbox} from 'naive-ui'
 import {Activity,Globe,Server,KeyRound,ArrowRight,SlidersHorizontal,ShieldCheck} from '@lucide/vue'
 import {postRoom} from '../api'
 interface NodeInfo{ip:string,dns:string,ms:number,failed:boolean}
 interface Service{label:string,host:string,route:string,ms:number,error:string,at:number,nodes:NodeInfo[]}
-interface Config{proxy:string,hasKey:boolean,enabled:boolean,dns:string,interval:number,failover:boolean}
+interface Config{proxy:string,proxyUser?:string,hasProxyPassword?:boolean,hasKey:boolean,enabled:boolean,dns:string,interval:number,failover:boolean}
 const defaults:Config={proxy:'',hasKey:false,enabled:true,dns:'smart',interval:30,failover:true}
 const cfg=ref({...defaults}),saved=ref({...defaults}),key=ref(''),clearKey=ref(false)
 const rows=ref<Service[]>([]),ready=ref(false),busy=ref(false),running=ref(false),error=ref(''),note=ref('')
@@ -13,12 +13,69 @@ const dns=ref('smart'),custom=ref('')
 const modes=['smart','system','ali','tencent','cloudflare']
 const displayDNS=(s:string)=>({smart:'智能多源',system:'系统 DNS',ali:'阿里 DNS',tencent:'腾讯 DNSPod',cloudflare:'Cloudflare'}[s]||s)
 const state=computed(()=>saved.value.proxy?'指定代理':saved.value.enabled?'智能直连':'系统直连')
-const dirty=computed(()=>JSON.stringify({...cfg.value,dns:dns.value==='custom'?custom.value.trim():dns.value})!==JSON.stringify(saved.value)||key.value!==''||clearKey.value)
+const schemes=['http','socks5','socks5h']
+const scheme=ref('http'),host=ref(''),port=ref(''),auth=ref(false),user=ref(''),password=ref('')
+const testing=ref(false),result=ref(''),problem=ref('')
+const proxy=computed(()=>{
+  const h=host.value.trim(),p=port.value.trim()
+  if(!h&&!p)return ''
+  return scheme.value+'://'+(h.includes(':')&&!h.startsWith('[')?'['+h+']':h)+':'+p
+})
+const reuse=computed(()=>saved.value.hasProxyPassword&&saved.value.proxy===proxy.value&&saved.value.proxyUser===user.value)
+const credentials=computed(()=>JSON.stringify({user:auth.value?user.value:'',password:auth.value&&password.value?password.value:null}))
+watch([proxy,user,auth],()=>{password.value='';result.value='';problem.value=''},{flush:'sync'})
+watch(password,()=>{result.value='';problem.value=''})
+function fillProxy(value:string){
+  const match=/^(http|socks5h?):\/\/(?:([^:@/]*):([^@/]*)@)?(\[[^\]]+\]|[^:@/?#\s]+):(\d+)\/?$/i.exec(value)
+  if(!match)throw Error('请填写完整代理地址，包含协议、主机和端口')
+  const name=decodeURIComponent(match[2]??''),pass=decodeURIComponent(match[3]??'')
+  scheme.value=match[1].toLowerCase()
+  host.value=match[4];port.value=match[5]
+  auth.value=match[2]!==undefined
+  user.value=name;password.value=pass
+}
+function pasteProxy(e:ClipboardEvent){
+  const text=e.clipboardData?.getData('text/plain').trim()
+  if(!text||(!text.includes('://')&&!text.includes('@')&&!/^[^:]+:\d+$/.test(text)))return
+  e.preventDefault()
+  result.value='';problem.value=''
+  try{fillProxy(text.includes('://')?text:scheme.value+'://'+text)}
+  catch{problem.value='地址无法识别，请分栏填写。完整地址中的特殊字符需使用 URL 编码。'}
+}
+function validateProxy(){
+  if(!proxy.value&&!auth.value)return
+  if(!host.value.trim()||/[@/?#\s\\]/.test(host.value.trim())||!/^\d{1,5}$/.test(port.value.trim())||Number(port.value)<1||Number(port.value)>65535)
+    throw Error('请填写代理主机和有效端口（1–65535）')
+  if(auth.value&&(!user.value.trim()||(!password.value&&!reuse.value)))throw Error('请填写代理用户名和密码')
+}
+async function testProxy(){
+  if(testing.value||busy.value||!proxy.value)return
+  result.value='';problem.value='';testing.value=true
+  try{
+    validateProxy()
+    const {ticket}=await postRoom(['catalog','test-proxy',proxy.value,credentials.value].join('\n'))
+    for(let i=0;i<42&&!disposed;i++){
+      await new Promise(resolve=>setTimeout(resolve,500))
+      if(disposed)return
+      const data=await postRoom('catalog\npoll\n'+ticket)
+      if(data.pending)continue
+      result.value='Steam 物品详情 API 连接成功 · '+data.ms+' ms'
+      return
+    }
+    throw Error('测试超时，请重试')
+  }catch(e){problem.value=(e as Error).message}
+  finally{testing.value=false}
+}
+const dirty=computed(()=>password.value!==''||auth.value!==!!saved.value.hasProxyPassword||(auth.value&&user.value!==saved.value.proxyUser)||JSON.stringify({...cfg.value,proxy:proxy.value,dns:dns.value==='custom'?custom.value.trim():dns.value})!==JSON.stringify(saved.value)||key.value!==''||clearKey.value)
 let timer:ReturnType<typeof setTimeout>|undefined,disposed=false
 function apply(v:Config){
   saved.value={...v};cfg.value={...v};key.value='';clearKey.value=false
   dns.value=modes.includes(v.dns)?v.dns:'custom'
   custom.value=dns.value==='custom'?v.dns:''
+  if(v.proxy)fillProxy(v.proxy)
+  else {host.value='';port.value=''}
+  auth.value=!!v.hasProxyPassword;user.value=v.proxyUser??'';password.value=''
+  result.value='';problem.value=''
   ready.value=true
 }
 function monitor(v:{services:Service[],running:boolean}){
@@ -41,9 +98,10 @@ async function run(save:boolean){
   clearTimeout(timer)
   try{
     if(save){
+      validateProxy()
       const d=dns.value==='custom'?custom.value.trim():dns.value
-      if(!d||/[\r\n]/.test(d+cfg.value.proxy+key.value))throw Error('请检查 DNS、代理和密钥格式')
-      const v=await postRoom(['catalog','configure',cfg.value.proxy.trim(),clearKey.value?'':key.value.trim()||'keep',cfg.value.enabled?'1':'0',d,String(cfg.value.interval),cfg.value.failover?'1':'0'].join('\n'))
+      if(!d||/[\r\n]/.test(d+proxy.value+key.value))throw Error('请检查 DNS、代理和密钥格式')
+      const v=await postRoom(['catalog','configure',proxy.value,clearKey.value?'':key.value.trim()||'keep',cfg.value.enabled?'1':'0',d,String(cfg.value.interval),cfg.value.failover?'1':'0',credentials.value].join('\n'))
       apply(v.config);monitor(v);note.value='已保存。下一次查询会重新选择线路。'
     }else{
       monitor(await postRoom('catalog\ndiagnose'))
@@ -61,7 +119,7 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(timer)})
     <article class="summary">
       <div>
         <h2><Activity :size="21"/> {{state}}</h2>
-        <p>{{saved.proxy?'由指定代理解析并连接':saved.enabled?displayDNS(saved.dns):'系统 DNS'}} · {{saved.interval?'每 '+saved.interval+' 分钟检测':'仅手动检测'}}</p>
+        <p>{{saved.proxy?(saved.proxy.startsWith('socks5://')?'NAS 解析 · SOCKS5':'由指定代理解析并连接'):saved.enabled?displayDNS(saved.dns):'系统 DNS'}} · {{saved.interval?'每 '+saved.interval+' 分钟检测':'仅手动检测'}}</p>
       </div>
       <NButton type="primary" :disabled="!ready||busy||dirty" :loading="running" @click="run(false)">{{running?'正在检测':'检测 NAS 网络'}}</NButton>
     </article>
@@ -95,20 +153,20 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(timer)})
         <section aria-label="连接策略">
           <h3><SlidersHorizontal :size="18"/>连接策略</h3>
           <div class="setting">
-            <div>智能网络优化<small>{{cfg.proxy.trim()?'使用代理时暂停直连优化':cfg.enabled?'优先使用响应快的可用节点':'使用系统默认线路'}}</small></div>
-            <NSwitch aria-label="智能网络优化" v-model:value="cfg.enabled" :disabled="!!cfg.proxy.trim()||busy"/>
+            <div>智能网络优化<small>{{proxy?'使用代理时暂停直连优化':cfg.enabled?'优先使用响应快的可用节点':'使用系统默认线路'}}</small></div>
+            <NSwitch aria-label="智能网络优化" v-model:value="cfg.enabled" :disabled="!!proxy||busy"/>
           </div>
           <div class="setting">
-            <div>自动故障切换<small>{{cfg.proxy.trim()?'失败时仅通过代理重试':'连接失败时尝试其他可用线路'}}</small></div>
+            <div>自动故障切换<small>{{proxy?'失败时仅通过代理重试':'连接失败时尝试其他可用线路'}}</small></div>
             <NSwitch aria-label="自动故障切换" v-model:value="cfg.failover" :disabled="busy"/>
           </div>
           <div class="setting">
-            <div>DNS 解析方式<small>{{cfg.proxy.trim()?'由代理解析域名':!cfg.enabled?'优化关闭时使用系统 DNS':dns==='smart'?'系统、阿里、腾讯和 Cloudflare':'用于解析 Steam 域名'}}</small></div>
-            <NSelect v-model:value="dns" aria-label="DNS 解析方式" class="network-picker" :disabled="!!cfg.proxy.trim()||!cfg.enabled||busy"
+            <div>DNS 解析方式<small>{{proxy?(scheme==='socks5'?'由 NAS 解析域名':'由代理解析域名'):!cfg.enabled?'优化关闭时使用系统 DNS':dns==='smart'?'系统、阿里、腾讯和 Cloudflare':'用于解析 Steam 域名'}}</small></div>
+            <NSelect v-model:value="dns" aria-label="DNS 解析方式" class="network-picker" :disabled="!!proxy||!cfg.enabled||busy"
               :options="[...modes.map(value=>({value,label:displayDNS(value)})),{label:'自定义 DNS',value:'custom'}]"/>
           </div>
           <label v-if="dns==='custom'" class="custom-dns">DNS 服务器 IP
-            <NInput v-model:value="custom" placeholder="IPv4 或 IPv6" :disabled="!!cfg.proxy.trim()||!cfg.enabled||busy"/>
+            <NInput v-model:value="custom" placeholder="IPv4 或 IPv6" :disabled="!!proxy||!cfg.enabled||busy"/>
           </label>
           <div class="setting">
             <div>定期健康检查<small>{{saved.hasKey?'检测物品详情和关键词 API':'检测物品详情 API'}}</small></div>
@@ -118,11 +176,31 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(timer)})
         </section>
         <section aria-label="代理与密钥">
           <h3><ShieldCheck :size="19"/>代理与密钥</h3>
-          <div class="credential">
-            <label><span>代理地址 <small>可选</small></span>
-              <NInput v-model:value="cfg.proxy" placeholder="http://主机:端口 或 socks5h://主机:端口" :disabled="busy"/>
-            </label>
-            <small>留空时直接连接 Steam。填写后所有工坊查询只通过指定代理。</small>
+          <div class="credential proxy-fields">
+            <div class="line"><span>代理地址</span>
+              <NButton size="small" :disabled="busy||testing||!proxy" @click="host='';port='';auth=false;user=''">清空代理</NButton>
+            </div>
+            <div class="endpoint" @paste="pasteProxy">
+              <NSelect aria-label="代理协议" v-model:value="scheme" :disabled="busy||testing"
+                :options="schemes.map(value=>({value,label:value.toUpperCase()}))"/>
+              <NInput v-model:value="host" :input-props="{'aria-label':'代理主机'}" placeholder="主机或粘贴完整地址" :disabled="busy||testing"/>
+              <NInput v-model:value="port" :input-props="{'aria-label':'代理端口',inputmode:'numeric'}" placeholder="端口" :disabled="busy||testing"/>
+            </div>
+            <small>{{!proxy?'留空时直连。支持粘贴含用户名和密码的完整代理地址。':scheme==='socks5'?'仅通过代理连接，由 NAS 解析 Steam 域名。':'仅通过代理连接，由代理解析 Steam 域名。'}}</small>
+            <div class="line">身份认证 <NSwitch aria-label="代理身份认证" v-model:value="auth" :disabled="busy||testing"/></div>
+            <template v-if="auth">
+              <div class="login-fields">
+                <NInput v-model:value="user" :input-props="{'aria-label':'代理用户名'}" autocomplete="off" placeholder="用户名" :disabled="busy||testing"/>
+                <NInput type="password" v-model:value="password" :input-props="{'aria-label':'代理密码'}" autocomplete="new-password" show-password-on="click" :placeholder="reuse?'留空保留原密码':'密码'" :disabled="busy||testing"/>
+              </div>
+              <small>请通过 HTTPS 填写，仅使用可信代理。更换地址或用户名需重新输入密码。</small>
+            </template>
+            <small v-else-if="saved.hasProxyPassword" class="warn">保存后将移除代理凭据。</small>
+            <div class="line">
+              <NButton size="small" :loading="testing" :disabled="busy||!proxy" @click="testProxy">测试连接</NButton>
+              <small v-if="problem" role="alert" class="warn">{{problem}}</small>
+              <small v-else role="status">{{result||'使用当前填写的代理，不保存设置'}}</small>
+            </div>
           </div>
           <div class="credential">
             <label><span>Steam Web API Key <small class="badge" :class="{active:saved.hasKey&&!clearKey}">{{clearKey?'待移除':saved.hasKey?'已配置':'未配置'}}</small></span>
@@ -137,7 +215,7 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(timer)})
         <RouterLink to="/mods">返回模组管理 <ArrowRight :size="16"/></RouterLink>
         <div class="line">
           <small v-if="dirty" role="status" :class="{warn:clearKey}">{{clearKey?'保存后将无法按名称搜索或查看排行':'有未保存的更改'}}</small>
-          <NButton type="primary" :disabled="busy||!dirty||running" @click="run(true)">保存网络设置</NButton>
+          <NButton type="primary" :disabled="busy||testing||!dirty||running" @click="run(true)">保存网络设置</NButton>
         </div>
       </div>
     </article>
@@ -163,6 +241,15 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(timer)})
 .credential label>span{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .badge{font-size:12px;padding:1px 9px;border-radius:var(--dst-radius-pill);color:var(--sub);background:var(--card)}
 .badge.active{color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent)}
+.endpoint,.login-fields{display:grid;gap:8px;grid-template-columns:126px minmax(0,1fr) 84px}
+.login-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+.proxy-fields .warn{margin:0}
+.proxy-fields{container-type:inline-size}
+@container (max-width:420px){
+  .endpoint{grid-template-columns:minmax(0,1fr) 84px}
+  .endpoint>:first-child{grid-column:1/-1}
+  .login-fields{grid-template-columns:1fr}
+}
 .credential .n-checkbox{justify-self:start}
 @container (max-width:850px){.groups{grid-template-columns:1fr}}
 @container (max-width:410px){
