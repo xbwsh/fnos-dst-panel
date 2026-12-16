@@ -21,7 +21,7 @@ const themeOverrides:GlobalThemeOverrides={
   Dialog:{borderRadius:'var(--dst-radius-surface)'},
   Card:{borderRadius:'var(--dst-radius-surface)'}
 }
-const credit='v0.14.0 · 关东'
+const credit='v0.14.1 · 关东'
 const repository='https://github.com/xbwsh/fnos-dst-panel'
 const panel=usePanel()
 const route=useRoute()
@@ -43,7 +43,7 @@ const commands=bindControls(root,catalog,(active:boolean)=>{editing.value=active
 provide(controlsKey,commands)
 onMounted(()=>host.value!.appendChild(root.host))
 watch(()=>panel.management,data=>{if(data)commands.sync(data)})
-watch(editorVisible,visible=>{root.getElementById('editor')!.hidden=!visible},{flush:'sync'})
+watch(editorVisible,visible=>commands.editorVisibility(visible),{flush:'sync'})
 watch(toolsVisible,visible=>{
   root.getElementById('toolsPage')!.hidden=!visible
   if(visible)commands.openTools()

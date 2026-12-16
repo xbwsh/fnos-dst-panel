@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {computed,inject,ref,onBeforeUnmount,watch} from 'vue'
+import {fetchCatalog,type Preview} from '../management/catalog'
 import ModTransfer from './ModTransfer.vue'
 import ModDetail from './ModDetail.vue'
 import {useRoute,useRouter} from 'vue-router'
@@ -79,23 +80,8 @@ function rememberCover(item:Remote){
   if(item.image)covers.value[item.id]=item.image
 }
 function coverFailed(id:string){delete covers.value[id]}
-type Preview=(data:any)=>void
-async function queryWorkshop(args:string[],preview?:Preview){
-  const first=await postRoom(['catalog',...args].join('\n'))
-  const accept=(data:any)=>{
-    for(const item of data.rows??[])rememberCover(item)
-    return data
-  }
-  if(!first.ticket)return accept(first)
-  if(first.cacheAge!=null)preview?.(accept(first))
-  const until=Date.now()+119000
-  for(let i=0;!gone&&Date.now()<until;i++){
-    await delay(i<6?500:1200)
-    if(gone)break
-    const data=await postRoom('catalog\npoll\n'+first.ticket)
-    if(!data.pending)return accept(data)
-  }
-  throw Error('查询超时，请重试')
+function queryWorkshop(args:string[],preview?:Preview){
+  return fetchCatalog(args,()=>!gone,rememberCover,preview)
 }
 async function catalog(args:string[],remember=true,preview?:Preview){
   const data=await queryWorkshop(args,preview)

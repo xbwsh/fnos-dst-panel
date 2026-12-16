@@ -1,3 +1,5 @@
+import {fetchCatalog} from './catalog'
+
 export function bindControls(root,catalogText,showEditor,refresh,requestConfirm,readRoomPassword){
 const el=id=>root.getElementById(id),put=(id,v)=>el(id).textContent=v
 let editing=null,roomSeq=0,saving=false
@@ -427,17 +429,84 @@ el('modSync').onchange=()=>{
  if(el('modSync').checked){modSelection.C=new Set(modSelection.M);modOptions.C=JSON.parse(JSON.stringify(modOptions.M))}
  drawMods()
 }
+// Keep option controls mounted while Workshop names and thumbnails arrive.
+const modCards=new Map(),modInfo=new Map()
+let modQuery=0,modSignature=''
+function resetModQuery(){
+ ++modQuery
+ modSignature=''
+ modCards.clear()
+}
+function updateIdentity(id){
+ const card=modCards.get(id)
+ if(!card)return
+ const data=modInfo.get(id)
+ const name=data?.name?.trim()||card.local?.trim()
+ card.title.textContent=name&&name!==id?name:'未命名模组'
+ card.fallback.textContent=name&&name!==id?Array.from(name)[0]:'模'
+ if(!data?.image||data.image===card.url)return
+ card.url=data.image
+ const img=document.createElement('img')
+ img.alt='';img.loading='lazy';img.decoding='async';img.referrerPolicy='no-referrer'
+ img.onerror=()=>img.remove()
+ img.src=data.image
+ card.cover.replaceChildren(card.fallback,img)
+}
+function editorVisibility(visible){
+ el('editor').hidden=!visible
+ if(!visible){++modQuery;modSignature=''}
+ else if(!el('modPanel').hidden)void loadModCards([...modCards.keys()])
+}
+async function loadModCards(ids){
+ if(el('editor').hidden)return
+ const signature=JSON.stringify([ids,modLibrary.map(m=>m.manifest)])
+ if(modSignature===signature)return
+ modSignature=signature
+ const seq=++modQuery,missing=[]
+ const active=()=>seq===modQuery&&!el('modPanel').hidden&&!el('editor').hidden
+ function accept(item){
+   if(!modCards.has(item.id))return
+   modInfo.set(item.id,item)
+   updateIdentity(item.id)
+ }
+ for(let i=0;active()&&i<ids.length;i+=40){
+   try{
+     const local=await fetchCatalog(['local',ids.slice(i,i+40).join(',')],active,accept)
+     missing.push(...(local.missing||[]))
+   }catch{/* Local mod names and controls remain usable. */}
+ }
+ while(active()&&missing.length){
+   try{await fetchCatalog(['library',missing.splice(0,40).join(',')],active,accept)}
+   catch{/* Keep the last available summary when Steam is unavailable. */}
+ }
+}
 function drawMods(){
  showMissingMods()
+ modCards.clear()
  const rows=el('modRows'),sync=el('modSync').checked
  const items=new Map(modLibrary.filter(m=>!m.client||modSelection.M.has(m.id)||modSelection.C.has(m.id)).map(m=>[m.id,m]))
  for(const id of [...modSelection.M,...modSelection.C])if(!items.has(id))items.set(id,{id,ready:false})
  rows.replaceChildren()
  if(!items.size)rows.textContent='还没有模组。请先前往模组库添加，返回运行概览后可继续编辑。'
  for(const {id,name,ready,client} of items.values()){
-   const row=document.createElement('div'),title=document.createElement('span')
-   title.textContent=(name?name+' · ':'')+id+(client?' · 仅客户端，请取消勾选':ready?'':' · 文件缺失，请取消勾选')+(id==='3014076942'?' · 不能与 LuaJIT 同时启用':'')
-   row.append(title)
+   const row=document.createElement('div'),identity=document.createElement('div')
+   const cover=document.createElement('div'),fallback=document.createElement('b')
+   const copy=document.createElement('div'),title=document.createElement('strong'),meta=document.createElement('small')
+   identity.className='roomModIdentity';cover.className='roomModCover'
+   cover.setAttribute('aria-hidden','true')
+   meta.textContent='工坊 ID · '+id
+   cover.append(fallback);copy.append(title,meta)
+   const warnings=[]
+   if(client)warnings.push('仅客户端，请取消勾选')
+   else if(!ready)warnings.push('文件缺失，请取消勾选')
+   if(id==='3014076942')warnings.push('不能与 LuaJIT 同时启用')
+   if(warnings.length){
+     const notice=document.createElement('small')
+     notice.className='roomModWarning';notice.textContent=warnings.join(' · ');copy.append(notice)
+   }
+   identity.append(cover,copy);row.append(identity)
+   modCards.set(id,{title,cover,fallback,local:name})
+   updateIdentity(id)
    const boxes={},settings=document.createElement('div'),button=document.createElement('button')
    settings.className='modFields';settings.hidden=true
    button.type='button';button.className='sub';button.textContent='配置'
@@ -479,6 +548,8 @@ function drawMods(){
    }
    row.append(settings);rows.append(row)
  }
+ for(const id of modInfo.keys())if(!items.has(id))modInfo.delete(id)
+ void loadModCards([...items.keys()])
 }
 function sameModSettings(){
  return modSelection.M.size===modSelection.C.size&&[...modSelection.M].every(id=>modSelection.C.has(id)&&JSON.stringify(modOptions.M[id]||{})===JSON.stringify(modOptions.C[id]||{}))
@@ -507,6 +578,7 @@ function showTab(next,category='rule'){
  el('editor').scrollTop=0
  put('worldFeedback','')
  if(tab==='Mods')return drawMods()
+ resetModQuery()
  if(tab==='Room')return
  const review=tab==='Review'
  put('presetTitle',review?'配置预览':worldTitle(tab)+(kind==='gen'?' · 世界生成预设':' · 世界设置预设'))
@@ -747,6 +819,7 @@ function editRoom(r){
  el('roomName').focus()
 }
 function closeEditor(){
+ resetModQuery()
  draftOpen=false
  ++passwordSeq
  el("roomPass").value=""
@@ -990,5 +1063,5 @@ el('install').onclick=()=>loadSteam(installed?'update':'install')
 el('gameInstall').onclick=()=>loadSteam(gameReady?'game/update':'game/install')
 el('repair').onclick=()=>loadSteam('game/validate')
 el('verify').onclick=()=>loadSteam('verify')
- return {sync,editRoom,openMods,modDraft,hasDraft:()=>draftOpen,manageToken,askDelete,viewLog,viewMonitor,loadSteam,openTools,closeEditor,requestConfirm}
+ return {sync,editorVisibility,editRoom,openMods,modDraft,hasDraft:()=>draftOpen,manageToken,askDelete,viewLog,viewMonitor,loadSteam,openTools,closeEditor,requestConfirm}
 }

@@ -77,7 +77,19 @@ form small{letter-spacing:0;font-size:12px;font-weight:400}form .actions{justify
 .optionGrid label{overflow-wrap:anywhere}
 
 #modRows>div{display:flex;flex-wrap:wrap;align-items:center;gap:14px;padding:14px 4px;border-top:1px solid var(--line)}
-#modRows span{flex:1;min-width:0;overflow-wrap:anywhere}
+#modRows .roomModIdentity{display:flex;align-items:center;gap:12px;min-width:0;flex:1 1 200px;overflow-wrap:anywhere}
+.roomModIdentity>div:last-child{min-width:0}
+.roomModIdentity strong{display:block;font-size:15px;line-height:1.45;color:var(--fg)}
+.roomModIdentity small{display:block;font-size:13px;margin-top:3px;color:var(--sub);line-height:1.45}
+.roomModIdentity .roomModWarning{color:var(--warn)}
+.roomModCover{position:relative;display:grid;place-items:center;flex:0 0 56px;height:56px;overflow:hidden;border-radius:var(--dst-radius-control);background:color-mix(in srgb,var(--accent) 10%,var(--card));color:var(--accent);font-size:21px}
+.roomModCover img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:var(--card)}
+@container (max-width:560px){
+ #modRows>div{gap:10px 14px}
+ #modRows .roomModIdentity{flex-basis:100%}
+ #modRows>div>button{margin-right:auto}
+ .roomModCover{flex-basis:48px;height:48px}
+}
 #modRows label{flex:none}
 .worldTabs button.current{background:white;color:var(--green);box-shadow:0 1px 5px #234e3720}
 

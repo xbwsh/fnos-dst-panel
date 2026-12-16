@@ -8,7 +8,7 @@ async function test(browser){
  let backupTasks=[]
  let batchFixture=false,batchJob=null,cardJob=null
  const batchItems=[{id:'123',ready:true,name:'测试模组',manifest:'1',requires:['777']},{id:'777',ready:true,manifest:'1',name:'前置库'},{id:'999',ready:true,name:'临时模组',manifest:'1'}]
- let coverRequests=0
+ let coverRequests=0,roomCache=true
  let clientQuery=false
  let keyConfigured=false
  let trendRequests=0
@@ -98,6 +98,10 @@ async function test(browser){
     return route.fulfill({json:{detail:{id,name:id==='123'?'测试模组':'在线测试模组',image:'https://images.steamusercontent.com/fixture.png',author:'测试作者',created:1672360000,updated:1788888888,bytes:3145728,up:98,down:2,score:0.93,subscriptions:12568,tags:['all_clients_require_mod'],description:'[h1]模组说明[/h1]\n支持地面与洞穴。\n[list][*]启用前置模组[*]保存房间设置[/list]\n'+(id==='456'?'<img id="untrusted">':''),requires:['777'],complete:true}}})
   }
   if(body?.startsWith('catalog\nlocal\n')){
+    if(roomCache)return route.fulfill({json:{cacheAge:60,rows:[
+      {id:'123',name:'工坊名称 · 松林',image:'https://images.steamusercontent.com/fixture.png'},
+      {id:'777',name:'离线前置',image:'https://images.steamusercontent.com/broken.png'}
+    ],missing:[]}})
     return route.fulfill({json:{cacheAge:60,rows:[],missing:body.split('\n')[2].split(',')}})
   }
   if(body==='catalog\nlibrary\n123,777'){
@@ -313,7 +317,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.14.0.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.14.1.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -351,6 +355,13 @@ async function test(browser){
  assert.equal(await page.locator('#roomName').inputValue(),room.name)
  await page.locator('#roomDesc').fill('未保存修改')
  await page.locator('#tabMods').click()
+ const roomCards=page.locator('#modRows .roomModIdentity')
+ await roomCards.first().getByText('工坊名称 · 松林').waitFor()
+ await roomCards.first().locator('img').evaluate(img=>img.decode())
+ await roomCards.last().locator('img').waitFor({state:'detached'})
+ assert.match(await roomCards.last().innerText(),/离线前置/)
+ assert.match(await roomCards.first().innerText(),/工坊 ID · 123/)
+ roomCache=false
  await page.getByLabel('地面 123').check()
  assert(await page.getByLabel('洞穴 123').isChecked())
  await page.locator('#modRows button').first().click()
@@ -396,7 +407,7 @@ async function test(browser){
    assert.ok(layout.columns>=min&&layout.width<400)
    if(width===1920){
      await page.locator('.worldCard img').first().evaluate(img=>img.decode())
-     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.14.0.png'})
+     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.14.1.png'})
      await page.locator('#worldSearch').fill('season_start')
      await page.locator('#generation').click()
      await page.locator('#worldSearch').fill('season_start')
@@ -456,7 +467,7 @@ async function test(browser){
    assert.ok(await page.locator('#starPanel').evaluate(el=>el.scrollWidth<=el.clientWidth))
    const card=page.locator('#jitPanel')
    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
-   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.14.0-'+width+'.png'})
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.14.1-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
@@ -591,7 +602,7 @@ async function test(browser){
  await page.locator('.shell:not(.dark)').waitFor()
  await page.waitForTimeout(350)
  await checkFixedHeader()
- if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.14.0.png',fullPage:true})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.14.1.png',fullPage:true})
  for(const n of ['5','15','30','60'])await pick('趋势时间范围','最近 '+n+' 分钟')
  for(const i of ['CPU 趋势','内存趋势','模拟速度趋势','实体趋势','玩家趋势'])await pick('趋势指标',i)
  await page.getByText('玩家峰值 2 人').waitFor()
@@ -797,7 +808,7 @@ async function test(browser){
      await page.setViewportSize({width,height:width===390?1700:1080})
      await settings.screenshot({path:'dist/proxy-'+width+'.png'})
    }
-   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.14.0.png'})
+   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.14.1.png'})
  }
  await page.setViewportSize({width:390,height:820})
  await proxy.fill('other.test')
@@ -830,7 +841,7 @@ async function test(browser){
  assert(await page.locator('.workshop').first().evaluate(e=>e.scrollWidth<=e.clientWidth+1))
  if(process.env.MOD_PREVIEW){
    await page.waitForTimeout(450)
-   await page.screenshot({path:'dist/mods-0.14.0.png'})
+   await page.screenshot({path:'dist/mods-0.14.1.png'})
  }
  await page.locator('.catalog-open').click()
  await profile.getByText('98.0%',{exact:true}).waitFor()
@@ -948,6 +959,8 @@ async function test(browser){
  await page.setViewportSize({width:390,height:820})
  await configureMods.click()
  await page.locator('#modRows').waitFor()
+ await roomCards.first().locator('img').evaluate(img=>img.decode())
+ assert(await page.locator('#modPanel').evaluate(el=>el.scrollWidth<=el.clientWidth+1))
  await page.getByLabel('地面 123').check()
  await page.locator('#includeMods').click()
  assert(await page.getByLabel('地面 777').isChecked())
