@@ -1,6 +1,7 @@
 use super::*;
 use crate::steam::workshop;
 use std::collections::BTreeSet;
+const UNSYNCED: &str = "地面与洞穴的模组设置不一致，请刷新后在房间配置中核对并确认合并";
 const CONFLICT: &str = "「璇儿」模组不能与 LuaJIT 同时启用，请关闭 LuaJIT 或停用该模组";
 const CUSTOM: &str =
     "发现手动修改的 modoverrides.lua，已保留原文件。请先备份并移出自定义配置，再使用面板管理模组";
@@ -12,7 +13,7 @@ fn parse(input: &str) -> Result<Vec<String>> {
                 return Err("模组 ID 无效或重复");
             }
             if ids.len() > 128 {
-                return Err("每个世界最多选择 128 个模组");
+                return Err("每个房间最多选择 128 个模组");
             }
         }
     }
@@ -36,7 +37,8 @@ fn decode(raw: &str) -> Result<J> {
         return Err(BAD);
     }
     for (side, mods) in data.entries() {
-        if !matches!(side, "M" | "C") || !mods.is_object() {
+        if !(matches!(side, "M" | "C") || side == "shared" && data.len() == 1) || !mods.is_object()
+        {
             return Err(BAD);
         }
         for (id, values) in mods.entries() {
@@ -82,11 +84,15 @@ fn literal(s: &str) -> String {
     out.push('"');
     out
 }
-fn side(name: &str) -> &'static str {
-    if name == "Master" {
-        "M"
+// Older rooms may have legitimately different settings on disk. Read
+// them unchanged until an administrator saves the unified editor.
+fn options<'a>(data: &'a J, name: &str) -> &'a J {
+    if data["shared"].is_object() {
+        &data["shared"]
+    } else if name == "Master" {
+        &data["M"]
     } else {
-        "C"
+        &data["C"]
     }
 }
 pub(super) fn summary(cfg: &Path) -> Result<String> {
@@ -97,9 +103,15 @@ pub(super) fn summary(cfg: &Path) -> Result<String> {
             .collect::<Vec<_>>()
             .join(","))
     };
+    let data = settings(cfg)?;
+    let exposed = if data["shared"].is_object() {
+        json::object! {M:data["shared"].clone(),C:data["shared"].clone()}
+    } else {
+        data
+    };
     Ok(format!(
         r#""modOptions":{},"modsM":[{}],"modsC":[{}]"#,
-        settings(cfg)?.dump(),
+        exposed.dump(),
         json("Master")?,
         json("Caves")?
     ))
@@ -110,7 +122,7 @@ pub(super) fn configured(
     ids: &[String],
     engine: Option<&str>,
 ) -> Result<String> {
-    Ok(lua(ids, engine, &settings(cfg)?[side(name)]))
+    Ok(lua(ids, engine, options(&settings(cfg)?, name)))
 }
 fn lua(ids: &[String], engine: Option<&str>, options: &J) -> String {
     let mut out = String::from("return {");
@@ -177,25 +189,46 @@ pub(super) fn save(
     jit: bool,
 ) -> ActionResult<()> {
     let base = root.parent().ok_or(IO)?;
+    let old_master = list(current, "Master")?;
+    let old_caves = list(current, "Caves")?;
+    check(current, "Master", &old_master)?;
+    check(current, "Caves", &old_caves)?;
+    let (ids, other) = match selected {
+        Some((m, c)) => (parse(m)?, parse(c)?),
+        None => (old_master, old_caves),
+    };
+    if ids != other {
+        return Err(UNSYNCED.into());
+    }
     let opts = match raw {
         Some(s) => decode(s)?,
         None => settings(current)?,
     };
-    write(pending.join(".modopts"), &opts.dump())?;
+    let mut shared = J::new_object();
+    for id in &ids {
+        let master = &options(&opts, "Master")[id.as_str()];
+        let cave = &options(&opts, "Caves")[id.as_str()];
+        if master.is_empty() && cave.is_empty() {
+            continue;
+        }
+        if master != cave {
+            return Err(UNSYNCED.into());
+        }
+        shared[id.as_str()] = master.clone();
+    }
+    validate(base, "Master", &ids, jit)?;
+    let text = lua(&ids, None, &shared);
+    let payload = json::object! {shared:shared}.dump();
+    if text.len() > 16384 || payload.len() > 12000 {
+        return Err(BAD.into());
+    }
+    write(pending.join(".modopts"), &payload)?;
+    let joined = ids.join(",");
+    // Keep both shard indexes for room references and the runtime, even
+    // when the cave process is disabled. Both Lua files use identical bytes.
     for name in ["Master", "Caves"] {
-        let old = list(current, name)?;
-        check(current, name, &old)?;
-        let ids = match selected {
-            Some((m, c)) => parse(if name == "Master" { m } else { c })?,
-            None => old,
-        };
-        write(pending.join(format!(".mods-{name}")), &ids.join(","))?;
+        write(pending.join(format!(".mods-{name}")), &joined)?;
         if name == "Master" || caves {
-            validate(base, name, &ids, jit)?;
-            let text = lua(&ids, None, &opts[side(name)]);
-            if text.len() > 16384 {
-                return Err(BAD.into());
-            }
             write(pending.join(name).join("modoverrides.lua"), &text)?
         }
     }
@@ -250,10 +283,14 @@ fn selections_survive_edits_and_are_private_to_each_room() {
     }
     let new = "0\n\nRoom\n\nsurvival\n6\nfalse\ntrue\ntrue\nkeep\n\nkeep\n";
     let send = |body: &str| handle(&root, Some(body));
-    for mods in ["789\n", "\n789"] {
-        assert!(send(&format!("modset\n{mods}\n{new}"))
-            .unwrap_err()
-            .contains("仅供客户端"));
+    assert!(send(&format!("modset\n789\n789\n{new}"))
+        .unwrap_err()
+        .contains("仅供客户端"));
+    for mods in ["123\n", "\n123"] {
+        assert_eq!(
+            send(&format!("modset\n{mods}\n{new}")).unwrap_err(),
+            UNSYNCED
+        );
     }
     assert!(
         workshop::stage(&base, &base.join("test-stage"), &["789".into()])
@@ -261,19 +298,26 @@ fn selections_survive_edits_and_are_private_to_each_room() {
             .contains("仅供客户端")
     );
     for bad in ["123,123", "../123", "999", "0", "123\""] {
-        assert!(send(&format!("modset\n{bad}\n\n{new}")).is_err());
+        assert!(send(&format!("modset\n{bad}\n{bad}\n{new}")).is_err());
     }
     assert_eq!(
-        send(&format!("modset\n\n3014076942\njit\n{new}")).unwrap_err(),
+        send(&format!("modset\n3014076942\n3014076942\njit\n{new}")).unwrap_err(),
         CONFLICT
     );
     let required = base.join("workshop/123/requires");
     write(required.clone(), "3014076942").unwrap();
-    assert!(send(&format!("modset\n123\n3014076942\n{new}"))
+    assert!(send(&format!("modset\n123\n123\n{new}"))
         .unwrap_err()
         .contains("前置"));
     std::fs::remove_file(required).unwrap();
     let opts = r#"{"M":{"123":{"a":false,"b":1,"c":"quote\""}},"C":{"123":{"a":true}}}"#;
+    assert_eq!(
+        send(&format!("modopts\n{opts}\nmodset\n123\n123\n{new}")).unwrap_err(),
+        UNSYNCED
+    );
+    assert!(decode(r#"{"shared":{},"M":{}}"#).is_err());
+    assert!(decode(r#"{"shared":{"123":{"x":[]}}}"#).is_err());
+    let opts = r#"{"shared":{"123":{"a":false,"b":1,"c":"quote\""}}}"#;
     let response = send(&format!("modopts\n{opts}\nmodset\n123\n123\n{new}")).unwrap();
     assert!(response.contains(r#""modsM":["123"],"modsC":["123"]"#));
     send(new).unwrap();
@@ -289,15 +333,47 @@ fn selections_survive_edits_and_are_private_to_each_room() {
     assert!(read(cfg.join("Master/modoverrides.lua"))
         .unwrap()
         .contains(r#"["a"]=false,["b"]=1,["c"]="quote\"","#));
-    assert!(read(cfg.join("Caves/modoverrides.lua"))
-        .unwrap()
-        .contains(r#"["a"]=true,"#));
+    assert_eq!(
+        read(cfg.join("Caves/modoverrides.lua")).unwrap(),
+        read(cfg.join("Master/modoverrides.lua")).unwrap()
+    );
+    let opts = json::parse(&response).unwrap()["rooms"][0]["modOptions"].clone();
+    assert_eq!(opts["M"]["123"]["b"], 1);
+    assert_eq!(opts["M"], opts["C"]);
+    let disabled = edit().replace("true\ntrue\nkeep", "true\nfalse\nkeep");
+    send(&disabled).unwrap();
+    assert!(!cfg.join("Caves").exists());
+    assert_eq!(list(&cfg, "Caves").unwrap(), ["123"]);
+    send(&edit()).unwrap();
+    assert_eq!(
+        read(cfg.join("Caves/modoverrides.lua")).unwrap(),
+        read(cfg.join("Master/modoverrides.lua")).unwrap()
+    );
     for name in ["Master", "Caves"] {
         assert_eq!(list(&cfg, name).unwrap(), ["123"]);
         assert!(list(&room(&root, 2).join("config"), name)
             .unwrap()
             .is_empty());
     }
+    // A legacy room exposes the two original sets for preview. Nothing is
+    // replaced unless an explicit, consistent set is supplied by the editor.
+    let old = r#"{"M":{"123":{"a":false}},"C":{"123":{"a":true,"extra":2}}}"#;
+    fs::write(cfg.join(".modopts"), old).unwrap();
+    for side in ["Master", "Caves"] {
+        let content = configured(&cfg, side, &["123".to_string()], None).unwrap();
+        fs::write(cfg.join(side).join("modoverrides.lua"), content).unwrap();
+    }
+    let first = handle(&root, None).unwrap();
+    let legacy = json::parse(&first).unwrap()["rooms"][0]["modOptions"].clone();
+    assert_eq!(legacy["M"]["123"]["a"], false);
+    assert_eq!(legacy["C"]["123"]["a"], true);
+    assert_eq!(send(&edit()).unwrap_err(), UNSYNCED);
+    assert_eq!(read(cfg.join(".modopts")).unwrap(), old);
+    let merged = r#"{"shared":{"123":{"a":false,"extra":2}}}"#;
+    send(&format!("modopts\n{merged}\nmodset\n123\n123\n{}", edit())).unwrap();
+    let expected = read(cfg.join("Master/modoverrides.lua")).unwrap();
+    assert!(expected.contains(r#"["a"]=false,["extra"]=2,"#));
+    assert_eq!(read(cfg.join("Caves/modoverrides.lua")).unwrap(), expected);
     send(&format!("modset\n\n\n{}", edit())).unwrap();
     let file = cfg.join("Master/modoverrides.lua");
     fs::write(&file, "return { custom = true }").unwrap();

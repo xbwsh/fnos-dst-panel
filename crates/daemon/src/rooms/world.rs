@@ -1,6 +1,8 @@
 use super::*;
 use std::{collections::BTreeMap, sync::OnceLock};
 
+pub(super) mod presets;
+
 const INVALID: &str = "世界选项或取值无效，请刷新页面后重试";
 struct Spec {
     gen: bool,

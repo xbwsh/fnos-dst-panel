@@ -327,6 +327,13 @@ fn restore_mods(plan: &Plan) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(test)]
+fn legacy_shard_mods(cfg: &Path, name: &str, ids: &str) {
+    fs::write(cfg.join(format!(".mods-{name}")), ids).unwrap();
+    let list = mods::list(cfg, name).unwrap();
+    let lua = mods::configured(cfg, name, &list, None).unwrap();
+    fs::write(cfg.join(name).join("modoverrides.lua"), lua).unwrap();
+}
 #[test]
 fn isolated_mod_tree_and_early_failure() {
     let base = std::env::temp_dir().join(generation().unwrap());
@@ -355,11 +362,12 @@ fn isolated_mod_tree_and_early_failure() {
     handle(
         &root,
         Some(
-            "modset\n123\n\njitopts\n10100\njit\n0\n\nTest\n\nsurvival\n6\nfalse\ntrue\ntrue\nkeep\n\nset\ntoken",
+            "modset\n123\n123\njitopts\n10100\njit\n0\n\nTest\n\nsurvival\n6\nfalse\ntrue\ntrue\nkeep\n\nset\ntoken",
         ),
     )
     .unwrap();
     assert!(handle(&root, Some("workshop\nremove\n123")).is_err());
+    legacy_shard_mods(&room(&root, 1).join("config"), "Caves", "");
     let legacy = room(&root, 1).join("config/.jit-options");
     assert!(!legacy.exists());
     write(legacy, "00000").unwrap();
@@ -577,28 +585,36 @@ fn launch_rechecks_dependencies_on_each_enabled_shard() {
         .unwrap();
     }
     let new = "0\n\nTest\n\nsurvival\n6\nfalse\ntrue\ntrue\nkeep\n\nset\ntoken";
-    handle(&root, Some(&format!("modset\n701,702,703\n701\n{new}"))).unwrap();
+    handle(
+        &root,
+        Some(&format!("modset\n701,702,703\n701,702,703\n{new}")),
+    )
+    .unwrap();
     let dir = room(&root, 1);
+    let cfg = dir.join("config");
+    legacy_shard_mods(&cfg, "Caves", "701");
     let rev = read(dir.join("config/.revision")).unwrap();
     let edit = new.replacen("0\n\n", &format!("1\n{rev}\n"), 1);
     write(base.join("workshop/701/requires"), "702").unwrap();
     write(base.join("workshop/702/requires"), "703").unwrap();
     let error = prepare(&root, 1).err().unwrap();
     assert!(error.contains("洞穴") && error.contains("702"));
-    assert_eq!(handle(&root, Some(&edit)).unwrap_err(), error);
+    assert!(handle(&root, Some(&edit)).unwrap_err().contains("合并"));
     assert!(!dir.join(".ugc").exists());
-    let disabled = edit.replace("true\ntrue\nkeep", "true\nfalse\nkeep");
-    handle(&root, Some(&disabled)).unwrap();
-    prepare(&root, 1).unwrap();
-    assert!(!dir.join(".ugc/Caves").exists());
-    let edit = edit.replace(&rev, &read(dir.join("config/.revision")).unwrap());
-    assert_eq!(handle(&root, Some(&edit)).unwrap_err(), error);
-    fs::remove_file(base.join("workshop/702/requires")).unwrap();
-    handle(
-        &root,
-        Some(&format!("modset\n701,702\n701,702,703\n{edit}")),
+    // Simulate toggling a legacy room without rewriting its stored choices.
+    let ini = read(cfg.join("cluster.ini")).unwrap();
+    fs::write(
+        cfg.join("cluster.ini"),
+        ini.replace("shard_enabled = true", "shard_enabled = false"),
     )
     .unwrap();
+    prepare(&root, 1).unwrap();
+    assert!(!dir.join(".ugc/Caves").exists());
+    fs::write(cfg.join("cluster.ini"), ini).unwrap();
+    assert_eq!(prepare(&root, 1).err().unwrap(), error);
+    fs::remove_file(base.join("workshop/702/requires")).unwrap();
+    handle(&root, Some(&format!("modset\n701,702\n701,702\n{edit}"))).unwrap();
+    legacy_shard_mods(&cfg, "Caves", "701,702,703");
     write(base.join("workshop/702/requires"), "703").unwrap();
     let error = prepare(&root, 1).err().unwrap();
     assert!(error.contains("地面") && error.contains("703"));

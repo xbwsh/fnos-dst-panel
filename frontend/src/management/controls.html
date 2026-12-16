@@ -143,8 +143,8 @@ GitHub
 <div class="row"><h2 id="roomTitle">新建房间</h2><button id="close" type="button" class="sub" aria-label="关闭"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 5l14 14M19 5 5 19"/></svg></button></div>
 <div class="worldTabs"><button type="button" id="tabRoom">房间设置</button><button type="button" id="tabM">地面世界</button><button type="button" id="tabC">洞穴世界</button><button type="button" id="tabMods">模组设置</button><button type="button" id="tabReview">配置预览</button></div>
 <fieldset id="modPanel" hidden>
-<div class="row"><label class="toggle"><input id="modSync" type="checkbox">地面与洞穴同步</label><a href="#/mods?tab=library">管理模组库 →</a></div>
-<small>同步时以地面的选择和参数为准。关闭洞穴会保留选择，重新开启后生效。勾选后可配置参数，保存后下次开服生效。</small>
+<div class="row roomModHeader"><div><strong id="modCount" aria-live="polite"></strong><small>地面和洞穴共用同一份模组设置，下次开服生效。</small></div><a href="#/mods?tab=library">管理模组库 →</a></div>
+<div id="modMerge" hidden role="status"></div>
 <div id="modRequirements" hidden><span id="missingMods" role="status"></span> <button type="button" id="includeMods" class="sub">勾选缺少的前置</button></div>
 <div id="modRows"></div>
 </fieldset>
@@ -153,10 +153,11 @@ GitHub
 <strong id="presetTitle">世界预设</strong>
 <small id="worldHint"></small>
 <div id="presetTools" class="worldTools">
-<button type="button" class="sub" id="worldReset">恢复本页预设</button><button type="button" class="sub" id="worldImport">导入 JSON</button><button type="button" class="sub" id="worldExport">导出 JSON</button><input type="file" id="worldFile" accept=".json" hidden></div>
+<button type="button" id="gotoReview">预览与保存预设</button><button type="button" class="sub" id="worldReset">恢复本页默认值</button><button type="button" class="sub" id="worldImport">导入 JSON</button><button type="button" class="sub" id="worldExport">导出 JSON</button><input type="file" id="worldFile" accept=".json" hidden></div>
 <small role="status" id="worldFeedback"></small>
 <div id="worldJumps"></div>
 </section>
+<div id="worldPresetBar" hidden><slot name="preset-bar"></slot></div>
 <div id="worldFilters">
 <div class="worldTools"><button type="button" id="rules">世界设置</button><button type="button" id="generation">地图生成</button><small id="worldCount"></small></div>
 <div class="worldTools"><input id="worldSearch" type="search" placeholder="搜索名称或英文参数" aria-label="搜索世界选项"><select id="worldGroup" aria-label="分类"></select></div>

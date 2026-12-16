@@ -103,6 +103,7 @@ export async function readDevice(signal:AbortSignal):Promise<Device>{
   return data
 }
 export type Operation='start'|'restart'|'stop'|'force'|'history'|'lua-test'
+export type WorldPreview={draftId:number;worldM:string;worldC:string;count:number;locked:boolean}
 export async function postRoom(body:string){
   const response=await panelFetch('/app/dstpanel/api/rooms',{
     method:'POST',credentials:'same-origin',redirect:'manual',cache:'no-store',

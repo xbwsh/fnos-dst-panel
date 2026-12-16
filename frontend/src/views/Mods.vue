@@ -7,7 +7,7 @@ import type {ModTask} from '../api'
 import ModTransfer from './ModTransfer.vue'
 import ModDetail from './ModDetail.vue'
 import {useRoute,useRouter} from 'vue-router'
-import {closure,usage,planChange,type Side} from '../management/library'
+import {closure,usage,planChange} from '../management/library'
 import {NCheckbox,NTabs,NTab,NSelect,NButton,NInput} from 'naive-ui'
 import {Download,Puzzle} from '@lucide/vue'
 import {controlsKey} from '../management/context'
@@ -198,11 +198,6 @@ watch(currentRoom,room=>{
 })
 const viewRoom=computed(()=>draftRoom??currentRoom.value)
 const editable=computed(()=>!!viewRoom.value&&(!viewRoom.value.id||!!target.value&&(!draftRoom||draftRoom.rev===target.value.rev)))
-const scope=ref<'both'|Side>('both')
-const worlds=computed(()=>[
-  ...(viewRoom.value?.caves?[{label:'地面 + 洞穴',value:'both'}]:[]),
-  {label:'地面',value:'M'},{label:viewRoom.value?.caves?'洞穴':'洞穴（已关闭）',value:'C'}
-])
 const categories=[
   ['all','全部'],['on','已启用'],['off','未启用'],['unused','未使用'],['updates','可更新'],['missing','缺少前置']
 ] as const
@@ -242,7 +237,6 @@ watch(rows,items=>{
   const visible=new Set(items.map(m=>m.id))
   for(const id of picked.value)if(!visible.has(id))picked.value.delete(id)
 })
-watch([roomId,()=>viewRoom.value?.caves],()=>{scope.value=viewRoom.value?.caves?'both':'M'},{immediate:true})
 function resetFilter(){
   filter.value='all'
   search.value=''
@@ -256,12 +250,14 @@ async function changeMods(enable:boolean){
   error.value=notice.value=''
   const action=enable?'启用':'停用'
   try{
-    const sides:Side[]=scope.value==='both'?['M','C']:[scope.value]
-    const plan=planChange(room,selectedIds.value,index.value,sides,enable)
-    const lines=['房间 · '+room.name,...plan.lines,'将打开房间配置供核对，保存后才生效。']
-    if(!enable)lines.push('停用会清除对应世界中这些模组的自定义参数，请先备份存档。')
+    const ids=selectedIds.value
+    const plan=planChange(room,ids,index.value,enable)
+    const lines=['房间 · '+room.name,...plan.lines,'地面和洞穴共用一套模组配置，保存房间后生效。']
+    if(!enable)lines.push('停用会清除这些模组的自定义参数，请先备份存档。')
     if(!await controls.requestConfirm('批量'+action+'模组',lines.join('\n'),'带入房间配置')||gone)return
     if(!editable.value||viewRoom.value?.rev!==room.rev||viewRoom.value?.id!==room.id)throw Error('房间已变化，请重新选择')
+    const latest=planChange(room,ids,index.value,enable)
+    if(latest.changes.M.join()!==plan.changes.M.join())throw Error('前置模组已变化，请重新确认')
     controls.openMods(target.value,plan)
     await router.push('/')
   }catch(e){error.value=(e as Error).message}
@@ -487,7 +483,7 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
         :options="panel.rooms.map(r=>({value:r.id,label:r.name}))"/>
       <NButton type="primary" :disabled="!draft&&!target||working" @click="configure">{{draft?'继续配置房间模组':'配置房间模组'}}</NButton>
       <span v-if="!editable" class="warn">{{draft?'请先核对房间草稿':'停服后可修改配置'}}</span>
-      <small>{{draft?'显示尚未保存的勾选状态':'按已保存配置显示，实际加载情况请查看日志'}}。未使用指所有房间及当前草稿均未引用。</small>
+      <small>{{draft?'正在查看未保存的草稿':'按已保存的配置显示'}}。地面和洞穴共用一套模组和参数。</small>
     </div>
     <div v-if="library.items.length" class="filter-list"  role="group" aria-label="筛选模组">
       <button v-for="f in counts" :key="f.key" type="button" :aria-pressed="filter===f.key"
@@ -498,8 +494,7 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
       <NCheckbox :checked="selected.length===rows.length" :indeterminate="selected.length>0&&selected.length<rows.length" @update:checked="selectVisible">全选当前结果 · {{rows.length}}</NCheckbox>
       <template v-if="selected.length">
         <strong>已选 {{selected.length}} 项</strong>
-        <NSelect v-if="viewRoom" v-model:value="scope" aria-label="操作世界" class="world-scope" :options="worlds" :disabled="working||!editable"/>
-        <NButton size="small" :disabled="working||!editable||scope==='C'&&!viewRoom?.caves" @click="changeMods(true)">批量启用</NButton>
+        <NButton size="small" :disabled="working||!editable" @click="changeMods(true)">批量启用</NButton>
         <NButton size="small" :disabled="working||!editable" @click="changeMods(false)">批量停用</NButton>
         <NButton size="small" :disabled="working||!!queueFault||!hasKey||selected.some(m=>!m.ready||clientOnly(m.id))" @click="update(selectedIds,true)">检查前置</NButton>
         <NButton size="small" :disabled="working||!!queueFault||!upgrades.length" @click="update(upgrades)">批量更新 · {{upgrades.length}}</NButton>
@@ -532,7 +527,7 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
       </div>
       <div class="mod-usage">
         <strong v-if="item.state" :class="{enabled:item.state.enabled}">{{item.state.text}}</strong>
-        <small v-if="item.state?.cave&&!viewRoom?.caves">洞穴已关闭，保留勾选</small>
+        <small v-if="item.state?.legacy" class="warn">旧配置 · {{item.state.legacy}}</small>
         <small>{{item.references.length?'已引用 · '+item.references.join('、'):item.used?'草稿已勾选':'未被房间引用'}}</small>
       </div>
       <small class="mod-status">{{queued(item.id)?stateText[queued(item.id)!.state]:status(item)}}</small>
@@ -619,7 +614,6 @@ a svg{display:inline}
 .filter-list button:disabled{cursor:default;opacity:.55}
 .bulk{background:var(--bg);border-radius:var(--dst-radius-group);padding:11px 14px}
 .bulk strong,.mod-usage .enabled{color:var(--accent)}
-.bulk .world-scope{width:min(100%,160px)}
 .mod-usage{display:grid;gap:2px}
 .mod-usage small{line-height:1.5}
 .mod-identity .n-checkbox{flex:none}

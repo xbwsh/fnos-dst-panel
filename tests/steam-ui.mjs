@@ -33,12 +33,13 @@ const context={
 }
 Object.assign(globalThis,context)
 let passwordReader=async()=>{throw Error('offline')}
+let preview
 let confirm=async()=>true
 nodes.toolsPage.hidden=true
 nodes.editor.hidden=true
 const catalogText=readFileSync(new URL('../web/world.tsv',import.meta.url),'utf8')
 const controls=bindControls(context.document,catalogText,active=>{nodes.editor.hidden=!active},()=>{},
-  (...args)=>confirm(...args),(...args)=>passwordReader(...args))
+  (...args)=>confirm(...args),(...args)=>passwordReader(...args),p=>{preview=p})
 const settle=()=>new Promise(resolve=>setImmediate(resolve))
 await controls.loadSteam()
 assert.equal(nodes.install.disabled,false)
@@ -228,6 +229,54 @@ controls.editRoom({...room,phase:'',caves:true,modsM:['1'],modsC:['2']})
 await nodes.roomForm.onsubmit({preventDefault(){}})
 assert.match(nodes.formError.textContent,/补齐前置/)
 console.log('Workshop dependencies OK')
+// Render every catalog option on both applicable shards and exercise both
+// ends of each spinner, including the mode overrides used for new worlds.
+const catalogRows=catalogText.trim().split(/\r?\n/).map(line=>line.split('\t'))
+const modeOverrides={
+ survival:{},
+ endless:{basicresource_regrowth:'always',ghostsanitydrain:'none',portalresurection:'always',resettime:'none'},
+ wilderness:{spawnmode:'scatter',basicresource_regrowth:'always',ghostenabled:'none',ghostsanitydrain:'none',resettime:'none'}
+}
+for(const [mode,overrides] of Object.entries(modeOverrides)){
+ controls.editRoom({...room,phase:'',mode,caves:true})
+ const checked=new Set()
+ for(const shard of ['M','C'])for(const page of ['rule','gen']){
+   nodes['tab'+shard].onclick()
+   if(page==='gen')nodes.generation.onclick()
+   const expected=catalogRows.filter(([kind,,mask])=>page===kind&&(mask.includes(shard)||shard==='M'&&mask==='S'))
+   const cards=nodes.worldGrid.children.filter(n=>n.className?.includes('worldCard'))
+   assert.equal(expected.length,cards.length)
+   for(const [index,card] of cards.entries()){
+     const [,,,key,,base,...choices]=expected[index]
+     checked.add(key)
+     const [left,field,right]=card.lastChild.children
+     const options=choices.map(c=>c.split(':')[0])
+     const start=(shard==='M'?overrides[key]:undefined)??base
+     assert.equal(card.title,key)
+     assert.equal(field.value,start,key)
+     assert.ok(options.includes(start),key)
+     assert.deepEqual(field.children.map(n=>n.value),options,key)
+     for(let i=options.indexOf(start);i>0;i--)left.onclick()
+     assert.ok(left.disabled,key)
+     left.onclick()
+     assert.equal(field.value,options[0],key)
+     for(const value of options.slice(1)){
+       right.onclick()
+       assert.equal(field.value,value,key)
+     }
+     assert.ok(right.disabled,key)
+     right.onclick()
+     assert.equal(field.value,options.at(-1),key)
+     field.value=start
+     field.onchange()
+     assert.equal(card.className,'worldCard')
+   }
+ }
+ assert.equal(checked.size,catalogRows.length)
+ nodes.tabReview.onclick()
+ assert.equal(preview.count,0)
+ console.log(mode,checked.size,'world defaults and spinner bounds OK')
+}
 const worldRoom={...room,phase:'',lockM:true,caves:true,worldM:'world_size=huge'}
 controls.editRoom(worldRoom)
 nodes.tabM.onclick()
@@ -245,14 +294,26 @@ assert.equal(nodes.worldGrid.children.length,2)
 const tile=nodes.worldGrid.children[1]
 assert.match(tile.children[0].src,/earthquakes\.png/)
 const [prev,quake,next]=tile.lastChild.children
-next.onclick()
-assert.equal(quake.value,'never')
-prev.onclick()
-assert.equal(quake.value,'')
-prev.onclick()
-assert.equal(quake.value,'always')
-quake.value='never'
-quake.onchange()
+assert.equal(quake.value,'default')
+assert.deepEqual(quake.children.map(n=>n.value),['never','rare','default','often','always'])
+for(const value of ['often','always','always']){
+ next.onclick()
+ assert.equal(quake.value,value)
+}
+assert.equal(next.disabled,true)
+for(const value of ['often','default','rare','never','never']){
+ prev.onclick()
+ assert.equal(quake.value,value)
+}
+assert.equal(prev.disabled,true)
+nodes.gotoReview.onclick()
+assert.equal(preview.worldM,'world_size=huge')
+assert.equal(preview.worldC,'earthquakes=never')
+assert.equal(preview.count,2)
+assert.equal(preview.locked,true)
+assert.throws(()=>controls.applyPreset({worldM:'',worldC:''},preview.draftId-1),/草稿/)
+controls.applyPreset({worldM:'',worldC:'earthquakes=never'},preview.draftId)
+assert.equal(preview.worldM,'world_size=huge')
 const uploadWorld=Master=>nodes.worldFile.onchange({target:{files:[{size:100,text:async()=>JSON.stringify({version:1,Master,Caves:{}})}]}})
 await uploadWorld({})
 assert.match(nodes.worldFeedback.textContent,/存档/)
@@ -261,6 +322,16 @@ assert.match(nodes.worldFeedback.textContent,/取值/)
 response={rooms:[room],nextPort:10999}
 await nodes.roomForm.onsubmit({preventDefault(){}})
 assert(calls.at(-1)[1].body.startsWith('world\nworld_size=huge\nearthquakes=never\n'))
+controls.editRoom({...worldRoom,worldM:'world_size=huge,autumn=shortseason',mode:'endless'})
+nodes.tabM.onclick()
+const rule=key=>nodes.worldGrid.children.find(n=>n.title===key).lastChild.children[1].value
+assert.equal(rule('portalresurection'),'always')
+assert.equal(rule('autumn'),'shortseason')
+nodes.tabReview.onclick()
+controls.applyPreset({worldM:'',worldC:''},preview.draftId)
+assert.equal(preview.worldM,'world_size=huge')
+await nodes.roomForm.onsubmit({preventDefault(){}})
+assert.match(calls.at(-1)[1].body,/world_size=huge,autumn=default/)
 controls.editRoom(worldRoom)
 await uploadWorld({world_size:'huge'})
 assert.doesNotMatch(nodes.worldFeedback.textContent,/取值/)

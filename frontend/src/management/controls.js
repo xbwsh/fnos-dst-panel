@@ -1,7 +1,7 @@
 import {fetchCatalog} from './catalog'
 import {panelFetch} from '../gateway'
 
-export function bindControls(root,catalogText,showEditor,refresh,requestConfirm,readRoomPassword){
+export function bindControls(root,catalogText,showEditor,refresh,requestConfirm,readRoomPassword,presentPreview){
 const el=id=>root.getElementById(id),put=(id,v)=>el(id).textContent=v
 let editing=null,roomSeq=0,saving=false
 let globalRev='',openedRev='',sharedCount=0
@@ -273,7 +273,7 @@ el('deleteForm').onsubmit=async e=>{
  }
 }
 function drawRooms(data){sync(data);refresh()}
-let modLibrary=[],modSelection={M:new Set(),C:new Set()}
+let modLibrary=[],modSelection=new Set()
 function refreshChoices(saved){
  for(const [id,value,label,installed] of [['optionJit','jit','JIT2',engines.jit.data.installed],['optionStar','starvejit','StarveJIT',engines.star.data.installed]]){
    el(id).disabled=!installed&&saved!==value
@@ -357,91 +357,148 @@ const applicable=(o,w)=>o.mask.includes(w)||(w==='M'&&o.mask==='S')
 const locked=(w,o)=>o.kind==='gen'&&editing?.['lock'+w]
 const worldTitle=w=>w==='M'?'地面':'洞穴'
 const decodeWorld=s=>Object.fromEntries(s?s.split(',').map(x=>x.split('=')):[])
-const encodeWorld=w=>Object.entries(world[w]).map(pair=>pair.join('=')).join(',')
+// PC 765779: the descriptions and choice order come from map/customize.lua.
+// These are the mode-specific defaults applied to a dedicated server by
+// ApplyPlaystyleOverridesForGameMode. All other values use the catalog base.
+const modeDefaults={
+ endless:{basicresource_regrowth:'always',ghostsanitydrain:'none',portalresurection:'always',resettime:'none'},
+ wilderness:{spawnmode:'scatter',basicresource_regrowth:'always',ghostenabled:'none',ghostsanitydrain:'none',resettime:'none'}
+}
+const official=(w,o,mode=el('roomMode').value)=>w==='M'&&modeDefaults[mode]?.[o.key]||o.base
+const modified=(w,o)=>Object.hasOwn(world[w],o.key)&&world[w][o.key]!==official(w,o)
+const encodeWorld=map=>Object.entries(map).map(pair=>pair.join('=')).join(',')
+function changes(w){
+ return Object.fromEntries(catalog.filter(o=>applicable(o,w)&&modified(w,o)).map(o=>[o.key,world[w][o.key]]))
+}
+let draftId=0
+function publishPreview(){
+ if(tab!=='Review')return
+ const m=changes('M'),c=changes('C')
+ presentPreview?.({draftId,worldM:encodeWorld(m),worldC:encodeWorld(c),
+   count:Object.keys(m).length+Object.keys(c).length,locked:!!(editing?.lockM||editing?.lockC)})
+}
+function valuesToSave(w){
+ const next={...world[w]}
+ if(!editing)return next
+ const old=decodeWorld(editing['world'+w])
+ for(const o of catalog){
+   if(!applicable(o,w)||o.kind!=='rule')continue
+   // A running save may still contain the previous explicit override.
+   // Send an explicit reset for previously edited rules, but keep these
+   // transport-only values out of the portable preset and preview.
+   const live=editing['lock'+w]||(o.mask==='S'&&editing.lockC)
+   if(live&&!Object.hasOwn(next,o.key)&&Object.hasOwn(old,o.key))next[o.key]=official(w,o)
+ }
+ return next
+}
 function worldPrefix(){
- const m=encodeWorld('M'),c=encodeWorld('C')
+ const m=encodeWorld(valuesToSave('M')),c=encodeWorld(valuesToSave('C'))
  return m||c||editing?.worldM||editing?.worldC?'world\n'+m+'\n'+c+'\n':''
 }
-let modOptions={M:{},C:{}}
-function modFields(container,id,fields){
- const sync=el('modSync').checked
- container.replaceChildren()
- for(const side of sync?['M']:['M','C']){
-   if(!modSelection[side].has(id))continue
-   const head=document.createElement('div'),reset=document.createElement('button')
-   reset.type='button';reset.className='sub';reset.textContent='恢复默认'
-   const sides=sync?['M','C']:[side]
-   reset.onclick=()=>{
-     for(const key of sides)delete modOptions[key][id]
-     modFields(container,id,fields)
-   }
-   head.className='row'
-   head.append(sync?'地面与洞穴':side==='M'?'地面':'洞穴',reset)
-   container.append(head)
-   const grid=document.createElement('div')
-   grid.className='optionGrid'
-   for(const f of fields){
-     const label=document.createElement('label'),select=document.createElement('select')
-     const values=modOptions[side][id]||{}
-     const current=Object.hasOwn(values,f.key)?values[f.key]:undefined
-     const initial=f.options.find(o=>o.value===f.default)
-     label.append(f.label||f.key)
-     label.title=f.hint||f.key
-     select.add(new Option('默认'+(initial?' · '+(initial.label||String(initial.value)):''),''))
-     f.options.forEach((o,i)=>select.add(new Option(o.label||String(o.value),String(i))))
-     const index=f.options.findIndex(o=>o.value===current)
-     if(index>=0)select.value=String(index)
-     else if(current!==undefined)select.add(new Option('原值 · '+current,'old',true,true))
-     select.onchange=()=>{
-       for(const key of sides){
-         const opts=modOptions[key][id]??={}
-         if(!select.value)delete opts[f.key]
-         else opts[f.key]=select.value==='old'?current:f.options[Number(select.value)].value
-       }
+function applyPreset(preset,expected){
+ if(saving||draftId!==expected||tab!=='Review'||el('editor').hidden)throw Error('房间草稿已变化，请重新选择预设')
+ importWorld({version:1,Master:decodeWorld(preset.worldM),Caves:decodeWorld(preset.worldC)},true)
+}
+let modOptions={},mergeNotice=''
+const legacyModNotes=new Map()
+function initMods(r){
+ // Do not mutate the live room. Merge only into this editor's draft.
+ const master=new Set(r?.modsM),caves=new Set(r?.modsC)
+ modSelection=new Set([...master,...caves])
+ legacyModNotes.clear()
+ modOptions={}
+ let differing=0,conflicts=0
+ for(const id of modSelection){
+   const m=(master.has(id)&&r?.modOptions?.M?.[id])||{}
+   const c=(caves.has(id)&&r?.modOptions?.C?.[id])||{}
+   const keys=new Set([...Object.keys(m),...Object.keys(c)])
+   if(keys.size)modOptions[id]={...c,...m}
+   if(master.has(id)&&caves.has(id)){
+     let changed=false
+     for(const key of keys){
+       if(m[key]===c[key])continue
+       changed=true
+       if(Object.hasOwn(m,key)&&Object.hasOwn(c,key))conflicts++
      }
-     label.append(select);grid.append(label)
-   }
-   container.append(grid)
+     if(changed){
+       differing++
+       legacyModNotes.set(id,'原配置中两个世界的参数不同')
+     }
+   }else legacyModNotes.set(id,master.has(id)?'原配置仅在地面启用':'原配置仅在洞穴启用')
  }
+ const differences=[]
+ if(modSelection.size>caves.size)differences.push('仅地面启用 '+(modSelection.size-caves.size)+' 个')
+ if(modSelection.size>master.size)differences.push('仅洞穴启用 '+(modSelection.size-master.size)+' 个')
+ if(differing)differences.push(differing+' 个模组参数不同')
+ mergeNotice=differences.length?'原配置中'+differences.join('，')+'。已将两边的模组和参数合并到草稿。'+(conflicts?conflicts+' 项冲突参数采用地面值。':''):''
+ el('modMerge').hidden=!mergeNotice
+ put('modMerge',mergeNotice+'请核对后保存。')
+}
+function modFields(container,id,fields){
+ container.replaceChildren()
+ if(!modSelection.has(id)||!fields.length)return
+ const head=document.createElement('div'),reset=document.createElement('button')
+ reset.type='button';reset.className='sub';reset.textContent='恢复默认'
+ reset.onclick=()=>{
+   delete modOptions[id]
+   modFields(container,id,fields)
+ }
+ head.className='row'
+ head.append('模组参数',reset)
+ container.append(head)
+ const grid=document.createElement('div')
+ grid.className='optionGrid'
+ for(const f of fields){
+   const label=document.createElement('label'),select=document.createElement('select')
+   const values=modOptions[id]||{}
+   const current=Object.hasOwn(values,f.key)?values[f.key]:undefined
+   const initial=f.options.find(o=>o.value===f.default)
+   label.append(f.label||f.key)
+   label.title=f.hint||f.key
+   select.add(new Option('默认'+(initial?' · '+(initial.label||String(initial.value)):''),''))
+   f.options.forEach((o,i)=>select.add(new Option(o.label||String(o.value),String(i))))
+   const index=f.options.findIndex(o=>o.value===current)
+   if(index>=0)select.value=String(index)
+   else if(current!==undefined)select.add(new Option('原值 · '+current,'old',true,true))
+   select.onchange=()=>{
+     const opts=modOptions[id]??={}
+     if(!select.value)delete opts[f.key]
+     else opts[f.key]=select.value==='old'?current:f.options[Number(select.value)].value
+   }
+   label.append(select);grid.append(label)
+ }
+ container.append(grid)
 }
 function missingMods(){
  const byId=new Map(modLibrary.map(m=>[m.id,m]))
- const missing=[]
- for(const side of ['M','C']){
-   if(side==='C'&&!el('caves').checked)continue
-   const selected=modSelection[side],all=new Set(selected)
-   for(const id of all)for(const dep of byId.get(id)?.requires||[])all.add(dep)
-   for(const id of all)if(!selected.has(id)){
-     const item=byId.get(id)
-     missing.push({side,id,ready:item?.ready,label:(side==='M'?'地面':'洞穴')+' · '+(item?.name||id)+(item?.ready?'':'（请到模组库检查前置）')})
-   }
+ const missing=[],all=new Set(modSelection)
+ for(const id of all)for(const dep of byId.get(id)?.requires||[])all.add(dep)
+ for(const id of all)if(!modSelection.has(id)){
+   const item=byId.get(id)
+   missing.push({id,ready:item?.ready&&!item.client,label:(item?.name||id)+(item?.ready?'':'（请到模组库检查前置）')})
  }
  return missing
 }
 function showMissingMods(){
  const missing=missingMods()
+ put('modCount','已启用 '+modSelection.size+' 个模组')
  el('modRequirements').hidden=!missing.length
  put('missingMods',missing.length?'缺少前置 · '+missing.map(m=>m.label).join('、'):'')
  el('includeMods').hidden=!missing.some(m=>m.ready)
 }
 el('includeMods').onclick=()=>{
- for(const m of missingMods())if(m.ready){
-   modSelection[m.side].add(m.id)
-   if(el('modSync').checked&&m.side==='M')modSelection.C.add(m.id)
- }
+ for(const m of missingMods())if(m.ready)modSelection.add(m.id)
  drawMods()
 }
 function modsPrefix(){
  const missing=missingMods()
  if(missing.length)throw Error('请在模组设置中补齐前置 · '+missing[0].label)
- const {M,C}=modSelection
- if(!M.size&&!C.size&&!editing?.modsM?.length&&!editing?.modsC?.length)return ''
- const settings={M:Object.fromEntries([...M].filter(id=>modOptions.M[id]).map(id=>[id,modOptions.M[id]])),C:Object.fromEntries([...C].filter(id=>modOptions.C[id]).map(id=>[id,modOptions.C[id]]))}
- return 'modopts\n'+JSON.stringify(settings)+'\nmodset\n'+[...M].join(',')+'\n'+[...C].join(',')+'\n'
-}
-el('modSync').onchange=()=>{
- if(el('modSync').checked){modSelection.C=new Set(modSelection.M);modOptions.C=JSON.parse(JSON.stringify(modOptions.M))}
- drawMods()
+ if(modSelection.size>128)throw Error('每个房间最多选择 128 个模组，请在模组设置中减少勾选。')
+ if(!modSelection.size&&!editing?.modsM?.length&&!editing?.modsC?.length)return ''
+ const ids=[...modSelection]
+ const shared=Object.fromEntries(ids.filter(id=>Object.keys(modOptions[id]||{}).length).map(id=>[id,modOptions[id]]))
+ const list=ids.join(',')
+ return 'modopts\n'+JSON.stringify({shared})+'\nmodset\n'+list+'\n'+list+'\n'
 }
 // Keep option controls mounted while Workshop names and thumbnails arrive.
 const modCards=new Map(),modInfo=new Map()
@@ -497,9 +554,9 @@ async function loadModCards(ids){
 function drawMods(){
  showMissingMods()
  modCards.clear()
- const rows=el('modRows'),sync=el('modSync').checked
- const items=new Map(modLibrary.filter(m=>!m.client||modSelection.M.has(m.id)||modSelection.C.has(m.id)).map(m=>[m.id,m]))
- for(const id of [...modSelection.M,...modSelection.C])if(!items.has(id))items.set(id,{id,ready:false})
+ const rows=el('modRows')
+ const items=new Map(modLibrary.filter(m=>!m.client||modSelection.has(m.id)).map(m=>[m.id,m]))
+ for(const id of modSelection)if(!items.has(id))items.set(id,{id,ready:false})
  rows.replaceChildren()
  if(!items.size)rows.textContent='还没有模组。请先前往模组库添加，返回运行概览后可继续编辑。'
  for(const {id,name,ready,client} of items.values()){
@@ -511,6 +568,7 @@ function drawMods(){
    meta.textContent='工坊 ID · '+id
    cover.append(fallback);copy.append(title,meta)
    const warnings=[]
+   if(legacyModNotes.has(id))warnings.push(legacyModNotes.get(id))
    if(client)warnings.push('仅客户端，请取消勾选')
    else if(!ready)warnings.push('文件缺失，请取消勾选')
    if(id==='3014076942')warnings.push('不能与 LuaJIT 同时启用')
@@ -521,10 +579,10 @@ function drawMods(){
    identity.append(cover,copy);row.append(identity)
    modCards.set(id,{title,cover,fallback,local:name})
    updateIdentity(id)
-   const boxes={},settings=document.createElement('div'),button=document.createElement('button')
+   const settings=document.createElement('div'),button=document.createElement('button')
    settings.className='modFields';settings.hidden=true
    button.type='button';button.className='sub';button.textContent='配置'
-   const updateButton=()=>{button.disabled=!ready||(!modSelection.M.has(id)&&!modSelection.C.has(id))}
+   const updateButton=()=>{button.disabled=!ready||client||!modSelection.has(id)}
    updateButton()
    button.onclick=async()=>{
      if(!settings.hidden){settings.hidden=true;button.textContent='配置';return}
@@ -539,40 +597,36 @@ function drawMods(){
    }
    row.append(button)
 
-   for(const key of ['M','C']){
-     const label=document.createElement('label'),box=document.createElement('input')
-     boxes[key]=box
-     label.className='toggle'
-     box.type='checkbox'
-     box.checked=modSelection[key].has(id)
-     box.disabled=(sync&&key==='C')||(!ready&&!box.checked)
-     const text=key==='M'?'地面':'洞穴'
-     box.setAttribute('aria-label',text+' '+id)
-     box.onchange=()=>{
-       for(const side of sync?['M','C']:[key]){
-         if(box.checked)modSelection[side].add(id)
-         else modSelection[side].delete(id)
-         boxes[side].checked=box.checked
-         if(!ready)boxes[side].disabled=true
-       }
-       showMissingMods();updateButton();settings.hidden=true;button.textContent='配置'
-     }
-     label.append(box,text)
-     row.append(label)
+   const label=document.createElement('label'),box=document.createElement('input')
+   label.className='toggle roomModEnable'
+   box.type='checkbox'
+   box.checked=modSelection.has(id)
+   box.disabled=(!ready||!!client)&&!box.checked
+   box.setAttribute('aria-label','启用模组 '+id)
+   box.onchange=()=>{
+     if(box.checked)modSelection.add(id)
+     else modSelection.delete(id)
+     if(!ready||client)box.disabled=true
+     showMissingMods();updateButton();settings.hidden=true;button.textContent='配置'
    }
+   label.append(box,'启用')
+   row.append(label)
    row.append(settings);rows.append(row)
  }
  for(const id of modInfo.keys())if(!items.has(id))modInfo.delete(id)
  void loadModCards([...items.keys()])
 }
-function sameModSettings(){
- return modSelection.M.size===modSelection.C.size&&[...modSelection.M].every(id=>modSelection.C.has(id)&&JSON.stringify(modOptions.M[id]||{})===JSON.stringify(modOptions.C[id]||{}))
+function normalizeDefaults(){
+ for(const w of ['M','C'])for(const o of catalog){
+   if(applicable(o,w)&&!locked(w,o)&&world[w][o.key]===official(w,o))delete world[w][o.key]
+ }
 }
+el('roomMode').onchange=normalizeDefaults
 function initWorld(r){
- modOptions=JSON.parse(JSON.stringify({M:r?.modOptions?.M||{},C:r?.modOptions?.C||{}}))
- modSelection={M:new Set(r?.modsM),C:new Set(r?.modsC)}
- el('modSync').checked=sameModSettings()
+ ++draftId
+ initMods(r)
  world={M:decodeWorld(r?.worldM),C:decodeWorld(r?.worldC)}
+ normalizeDefaults()
  el('tabC').disabled=!el('caves').checked
  showTab('Room')
 }
@@ -591,12 +645,14 @@ function showTab(next,category='rule'){
  el('worldPanel').hidden=tab==='Room'||tab==='Mods'
  el('editor').scrollTop=0
  put('worldFeedback','')
+ el('worldPresetBar').hidden=tab!=='Review'
+ if(tab!=='Review')presentPreview?.(null)
  if(tab==='Mods')return drawMods()
  resetModQuery()
  if(tab==='Room')return
  const review=tab==='Review'
- put('presetTitle',review?'配置预览':worldTitle(tab)+(kind==='gen'?' · 世界生成预设':' · 世界设置预设'))
- el('worldFilters').hidden=el('worldReset').hidden=review
+ put('presetTitle',review?'配置预览':worldTitle(tab)+(kind==='gen'?' · 地图生成':' · 世界设置'))
+ el('gotoReview').hidden=el('worldFilters').hidden=el('worldReset').hidden=review
  el('rules').className=kind==='rule'?'':'sub'
  el('generation').className=kind==='gen'?'':'sub'
  el('worldSearch').value=''
@@ -605,7 +661,7 @@ function showTab(next,category='rule'){
  addChoice(groups,'','全部分类')
  for(const group of new Set(catalog.filter(o=>o.kind===kind&&applicable(o,tab)).map(o=>o.group)))addChoice(groups,group,group)
  groups.value=''
- put('worldHint',review?'仅列出明确指定的选项，其余跟随游戏预设。导入和导出包含两个世界，不含密码或令牌。'+(el('caves').checked?'':'洞穴已停用，保留设置。'):
+ put('worldHint',review?'仅显示与当前模式官方默认值不同的选项。预设保存两个世界的改动，不含模组、密码或令牌。'+(el('caves').checked?'':'洞穴已停用，保留设置。'):
  kind==='gen'?(editing?.['lock'+tab]?'已有存档，地图生成选项已锁定。请新建房间生成新地图。':'仅首次生成地图时生效。保存配置不会重建地图。'):
  '保存后下次启动时加载。'+(tab==='M'?'标有“同步”的规则也应用到洞穴。':'共享生存规则请在地面世界设置。'))
  renderWorld()
@@ -617,7 +673,7 @@ function renderWorld(){
  jumps.replaceChildren()
  grid.scrollTop=0
  for(const w of review?['M','C']:[tab]){
-   const options=catalog.filter(o=>applicable(o,w)&&(review?Object.hasOwn(world[w],o.key):o.kind===kind))
+   const options=catalog.filter(o=>applicable(o,w)&&(review?modified(w,o):o.kind===kind))
    const group=el('worldGroup').value
    const visible=options.filter(o=>review||(!group||o.group===group)&&(o.key.includes(q)||o.label.toLowerCase().includes(q)))
    let previous=''
@@ -649,40 +705,44 @@ function renderWorld(){
      step.className='worldStep'
      const select=document.createElement('select')
      select.ariaLabel=title.textContent
-     addChoice(select,'','跟随预设')
+     const values=[...o.choices.keys()],base=official(w,o)
      for(const [v,name] of o.choices)addChoice(select,v,name)
-     select.value=world[w][o.key]||''
+     select.value=world[w][o.key]??base
      select.disabled=!!locked(w,o)
-     const refresh=()=>{
-       label.className='worldCard'+(select.value?' changed':'')
-       select.title=(o.choices.get(select.value)||'跟随预设')+(select.disabled?' · 已有存档，生成设置已锁定':'')
-     }
-     refresh()
-     select.onchange=()=>{
-       if(select.value)world[w][o.key]=select.value
-       else delete world[w][o.key]
-       refresh()
-       if(review&&!select.value)renderWorld()
-     }
      function arrow(dir){
        const b=document.createElement('button')
        b.type='button'
        b.textContent=dir<0?'‹':'›'
        b.ariaLabel=title.textContent+(dir<0?' 上一个值':' 下一个值')
-       b.disabled=select.disabled
        b.onclick=()=>{
-         if(select.disabled)return
-         const values=['',...o.choices.keys()]
-         select.value=values[(values.indexOf(select.value)+dir+values.length)%values.length]
-         select.onchange()
+         if(select.disabled||b.disabled)return
+         const next=values[values.indexOf(select.value)+dir]
+         if(next!==undefined){select.value=next;select.onchange()}
        }
        return b
      }
+     const prev=arrow(-1),next=arrow(1)
+     const refresh=()=>{
+       const changed=select.value!==base
+       label.className='worldCard'+(changed?' changed':'')
+       select.title=o.choices.get(select.value)+(select.disabled?' · 已有存档，生成设置已锁定':changed?' · 默认值为'+o.choices.get(base):' · 官方默认值')
+       prev.disabled=select.disabled||select.value===values[0]
+       next.disabled=select.disabled||select.value===values.at(-1)
+     }
+     refresh()
+     select.onchange=()=>{
+       if(select.disabled||!o.choices.has(select.value))return
+       if(select.value===base)delete world[w][o.key]
+       else world[w][o.key]=select.value
+       refresh()
+       if(review&&select.value===base)renderWorld()
+       else if(review)publishPreview()
+     }
      label.append(img)
      label.append(title)
-     step.append(arrow(-1))
+     step.append(prev)
      step.append(select)
-     step.append(arrow(1))
+     step.append(next)
      label.append(step)
      grid.append(label)
    }
@@ -690,11 +750,12 @@ function renderWorld(){
  if(!grid.children.length){
    const msg=document.createElement('p')
    msg.className='wide'
-   msg.textContent=review?'两个世界均跟随游戏预设':'没有匹配的选项'
+   msg.textContent=review?'当前使用官方默认设置，修改选项后可保存为预设。':'没有匹配的选项'
    grid.append(msg)
  }
  el('worldReset').disabled=!!editing?.['lock'+tab]&&kind==='gen'
- put('worldReset','恢复'+(kind==='gen'?'地图生成':'世界设置')+'预设')
+ put('worldReset','恢复'+(kind==='gen'?'地图生成':'世界设置')+'默认值')
+ if(review)publishPreview()
 }
 for(const t of ['Room','M','C','Mods','Review'])el('tab'+t).onclick=()=>showTab(t)
 el('caves').onchange=()=>{el('tabC').disabled=!el('caves').checked}
@@ -703,6 +764,7 @@ el('generation').onclick=()=>showTab(tab,'gen')
 el('rules').onclick=()=>showTab(tab)
 el('worldSearch').oninput=el('worldGroup').onchange=renderWorld
 el('worldSearch').onkeydown=e=>{if(e.key==='Enter')e.preventDefault()}
+el('gotoReview').onclick=()=>showTab('Review')
 el('worldReset').onclick=async()=>{
  if(!await requestConfirm('恢复默认设置',worldTitle(tab)+'当前类别的全部选项都将恢复默认值，包括搜索结果之外的选项。','恢复默认值'))return
  for(const o of catalog)if(o.kind===kind&&!locked(tab,o))delete world[tab][o.key]
@@ -715,7 +777,7 @@ el('worldExport').onclick=()=>{
  link.click()
  setTimeout(()=>URL.revokeObjectURL(link.href),1000)
 }
-function importWorld(data){
+function importWorld(data,fromPreset=false){
  if(data?.version!==1)throw Error('仅支持本面板导出的世界配置')
  const next={M:data.Master,C:data.Caves}
  for(const w of ['M','C']){
@@ -724,9 +786,14 @@ function importWorld(data){
    for(const [key,v] of Object.entries(obj)){
      if(!catalog.some(o=>o.key===key&&applicable(o,w)&&o.choices.has(v)))throw Error('文件中有不支持的选项或取值')
    }
-   for(const o of catalog)if(locked(w,o)&&obj[o.key]!==world[w][o.key])throw Error(worldTitle(w)+'已有存档，导入文件的地图生成设置不一致')
+   for(const o of catalog)if(locked(w,o)&&obj[o.key]!==world[w][o.key]){
+     if(!fromPreset)throw Error(worldTitle(w)+'已有存档，导入文件的地图生成设置不一致')
+     if(Object.hasOwn(world[w],o.key))obj[o.key]=world[w][o.key]
+     else delete obj[o.key]
+   }
  }
  world=next
+ normalizeDefaults()
  showTab('Review')
 }
 el('worldImport').onclick=()=>el('worldFile').click()
@@ -772,17 +839,16 @@ let draftOpen=false
 function modDraft(){
  if(!draftOpen)return null
  return {id:editing?.id,rev:editing?.rev,name:el('roomName').value||'新建房间',caves:el('caves').checked,
-   jit:el('runtimeEngine').value!=='lua',modsM:[...modSelection.M],modsC:[...modSelection.C]}
+   jit:el('runtimeEngine').value!=='lua',modsM:[...modSelection],modsC:[...modSelection]}
 }
 /** @param {ReturnType<typeof import('./library').planChange>} [plan] */
 function openMods(r,plan){
  if(!draftOpen)editRoom(r)
  if(plan){
-   for(const side of ['M','C'])for(const id of plan.changes[side]){
-     if(plan.enable)modSelection[side].add(id)
-     else modSelection[side].delete(id)
+   for(const id of plan.changes.M){
+     if(plan.enable)modSelection.add(id)
+     else modSelection.delete(id)
    }
-   if(el('modSync').checked)el('modSync').checked=sameModSettings()
  }
  showTab('Mods')
 }
@@ -833,6 +899,7 @@ function editRoom(r){
  el('roomName').focus()
 }
 function closeEditor(){
+ presentPreview?.(null)
  resetModQuery()
  draftOpen=false
  ++passwordSeq
@@ -862,7 +929,9 @@ el('roomForm').onsubmit=async e=>{
    const selected=el('runtimeEngine').value
    const strict=!el('jitFallback').checked
    const engine=selected==='starvejit'?(strict?'starvejit-strict\n':'starvejit\n'):selected==='jit'?(strict?'strict\n':'jit\n'):''
-   const list=await roomsApi(modsPrefix()+worldPrefix()+engine+(el('autoRestart').checked?'auto\n':'')+fields.join('\n'))
+   const body=modsPrefix()+worldPrefix()+engine+(el('autoRestart').checked?'auto\n':'')+fields.join('\n')
+   if(mergeNotice&&!await requestConfirm('合并地面和洞穴模组',mergeNotice+'保存后两个世界将使用当前勾选和参数，原有的分开设置将被替换。','合并并保存'))return
+   const list=await roomsApi(body)
    drawRooms(list)
    closeEditor()
  }catch(err){put('formError',err.message)}
@@ -1077,5 +1146,5 @@ el('install').onclick=()=>loadSteam(installed?'update':'install')
 el('gameInstall').onclick=()=>loadSteam(gameReady?'game/update':'game/install')
 el('repair').onclick=()=>loadSteam('game/validate')
 el('verify').onclick=()=>loadSteam('verify')
- return {sync,editorVisibility,editRoom,openMods,modDraft,hasDraft:()=>draftOpen,manageToken,askDelete,viewLog,viewMonitor,loadSteam,openTools,closeEditor,requestConfirm}
+ return {sync,applyPreset,editorVisibility,editRoom,openMods,modDraft,hasDraft:()=>draftOpen,manageToken,askDelete,viewLog,viewMonitor,loadSteam,openTools,closeEditor,requestConfirm}
 }

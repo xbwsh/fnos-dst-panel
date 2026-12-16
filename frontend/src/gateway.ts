@@ -10,6 +10,7 @@ function needsRooms(url:string,body:RequestInit['body']){
   if(url.endsWith('/archive/upload'))return true
   if(!url.endsWith('/rooms')||typeof body!=='string')return false
   const [scope,op,,action]=body.split('\n')
+  if(scope==='preset'&&op==='list')return false
   if(scope==='catalog'||scope==='schema')return false
   if(scope==='runtime')return !['logs','history','players'].includes(action)
   if(scope==='archive')return action!=='list'

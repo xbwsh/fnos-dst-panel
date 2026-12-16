@@ -745,6 +745,10 @@ fn guard_recovery(root: &Path, blocked: &Blocked, input: &str) -> Result<()> {
     Ok(())
 }
 fn handle(root: &Path, body: Option<&str>) -> ActionResult<String> {
+    if let Some(args) = body.and_then(|input| input.strip_prefix("preset\n")) {
+        // Saving a reusable template never commits the room being edited.
+        return Ok(world::presets::action(root, args)?);
+    }
     let blocked = recover(root)?;
     let base = root.parent().ok_or(IO)?;
     if let Some(input) = body {

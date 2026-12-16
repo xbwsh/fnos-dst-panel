@@ -142,6 +142,14 @@ fn main() {
         };
         let root = PathBuf::from(env::var_os("TRIM_PKGVAR").unwrap()).join("rooms/room-001/config");
         if request(rooms, admin, 200).contains("\"rooms\":[]") {
+            let sample = "preset\ncreate\nAutumn\nspecialevent=none\n";
+            let created = store(sample, 200);
+            assert!(created.contains(r#""worldM":"specialevent=none""#));
+            assert!(created.contains(r#""worldC":"""#));
+            store(sample, 409);
+            assert!(store("preset\nlist", 200).contains("Autumn"));
+            assert!(!request(rooms, admin, 200).contains("Autumn"));
+            println!("WORLD_PRESETS_OK");
             assert!(store("benchmark", 200).contains("\"benchmark\""));
             store("benchmark", 409);
             let mut tested = false;

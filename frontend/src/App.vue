@@ -8,7 +8,8 @@ import {useRoute} from 'vue-router'
 import {controlsKey} from './management/context'
 import ControlSelects from './management/ControlSelects.vue'
 import PanelConfirm from './views/PanelConfirm.vue'
-import {readRoomPassword} from './api'
+import WorldPresets from './views/WorldPresets.vue'
+import {readRoomPassword,type WorldPreview} from './api'
 import {bindControls} from './management/controls.js'
 import controlsHtml from './management/controls.html?raw'
 import './scrollbars.css'
@@ -21,12 +22,13 @@ const themeOverrides:GlobalThemeOverrides={
   Dialog:{borderRadius:'var(--dst-radius-surface)'},
   Card:{borderRadius:'var(--dst-radius-surface)'}
 }
-const credit='v0.18.0 · 关东'
+const credit='v0.19.0 · 关东'
 const repository='https://github.com/xbwsh/fnos-dst-panel'
 const panel=usePanel()
 const route=useRoute()
 const host=ref<HTMLElement>()
 const content=ref<HTMLElement>()
+const preview=ref<WorldPreview|null>(null)
 const editing=ref(false)
 const editorVisible=computed(()=>editing.value&&route.path==='/')
 const toolsVisible=computed(()=>route.path==='/tools')
@@ -40,7 +42,7 @@ watch(()=>route.fullPath,()=>confirmation.value?.dismiss())
 watch([()=>route.path,()=>route.query.tab,editorVisible],()=>{
   if(content.value)content.value.scrollTop=0
 },{flush:'post'})
-const commands=bindControls(root,catalog,(active:boolean)=>{editing.value=active},panel.refresh,requestConfirm,readRoomPassword)
+const commands=bindControls(root,catalog,(active:boolean)=>{editing.value=active},panel.refresh,requestConfirm,readRoomPassword,(p:WorldPreview|null)=>{preview.value=p})
 provide(controlsKey,commands)
 onMounted(()=>host.value!.appendChild(root.host))
 watch(()=>panel.management,data=>{if(data)commands.sync(data)})
@@ -74,6 +76,11 @@ watch(visibility,v=>{if(v==='visible')reload()})
 <NConfigProvider v-else :theme-overrides="themeOverrides" :theme="dark?darkTheme:null">
 <PanelConfirm ref="confirmation"/>
 <ControlSelects :root="root"/>
+<Teleport :to="root.host">
+  <div v-if="editorVisible&&preview" slot="preset-bar">
+    <WorldPresets :key="preview.draftId" :preview="preview" />
+  </div>
+</Teleport>
 <div class="shell" :class="{dark,collapsed,editing:editorVisible}">
   <aside>
     <div class="brand"><img :src="'/app/dstpanel/icon.png'"  alt=""><b>饥荒联机版<br>开服管理</b></div>
