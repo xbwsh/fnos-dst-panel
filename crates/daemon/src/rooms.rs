@@ -640,7 +640,13 @@ fn handle(root: &Path, body: Option<&str>) -> Result<String> {
         if let Some(op) = input.strip_prefix("catalog\n") {
             return crate::steam::catalog::request(root.parent().ok_or(IO)?, op);
         }
-        if let Some(op) = input.strip_prefix("workshop\n") {
+        if let Some(op) = input.strip_prefix("tasks\n") {
+            let base = root.parent().ok_or(IO)?;
+            if let Some(key) = op.strip_prefix("inspect\n") {
+                return crate::steam::workshop::queue::inspect(key);
+            }
+            crate::steam::workshop::queue::action(base, op)?;
+        } else if let Some(op) = input.strip_prefix("workshop\n") {
             mods::action(root, op)?;
         } else if input == "benchmark" {
             bench::start(root.parent().ok_or(IO)?)?

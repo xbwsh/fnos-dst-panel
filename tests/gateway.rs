@@ -528,6 +528,42 @@ echo "Success. Downloaded item $7 to mock"
         assert!(wait_mod("done").contains("\"update\":true"));
         store("workshop\nadd\n123", 409);
         store("workshop\nremove\n123", 200);
+        // The browser closes after submitting. Only the daemon is allowed to advance the queue.
+        if std::path::Path::new("/browse-fixture").exists() {
+            let journal = base.join("workshop-tasks-v1.json");
+            let wait_background = |marker: &str, n: usize| {
+                let mut data = String::new();
+                for _ in 0..160 {
+                    data = std::fs::read_to_string(&journal).unwrap();
+                    if data.matches(marker).count() == n {
+                        return data;
+                    }
+                    std::thread::sleep(Duration::from_millis(100))
+                }
+                panic!("background queue timeout: {data}")
+            };
+            store("tasks\nsubmit\nadd\n789,123", 200);
+            let queued = wait_background("\"state\":\"waiting\"", 2);
+            for row in queued.split("\"key\":\"").skip(1) {
+                let key = row.split('"').next().unwrap();
+                let approval = row
+                    .split_once("\"approval\":\"")
+                    .unwrap()
+                    .1
+                    .split('"')
+                    .next()
+                    .unwrap();
+                store(&format!("tasks\napprove\n{key}\n{approval}"), 200);
+            }
+            let history = wait_background("\"state\":\"done\"", 1);
+            assert!(
+                history.contains("\"state\":\"failed\"") && base.join("workshop/123").is_dir(),
+                "{history}"
+            );
+            store("tasks\nclear", 200);
+            store("workshop\nremove\n123", 200);
+            println!("BACKGROUND_QUEUE_OK");
+        }
         std::fs::write(&script, backup).unwrap();
         println!("WORKSHOP_OK");
         let fixture = std::path::Path::new("/jit-fixture.zip");

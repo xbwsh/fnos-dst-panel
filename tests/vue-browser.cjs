@@ -13,7 +13,7 @@ async function test(browser){
  let keyConfigured=false
  let trendRequests=0
  let delayTrend=false
- let downloadCase='missing'
+ let tasks=[],downloadCase='offline'
  let proxyTestBody='',savedProxy=''
  let scanned=false,score=null,scanCount=0
  page.on('dialog',async d=>{errors.push(d.message());await d.dismiss()})
@@ -49,6 +49,23 @@ async function test(browser){
   }
   const body=route.request().postData()
   if(body==='schema\n123')return route.fulfill({json:{fields:[{key:'amount',label:'数量',default:1,options:[{label:'一',value:1},{label:'二',value:2}]}]}})
+  if(body?.startsWith('tasks\n')){
+    const [,action,mode,ids]=body.split('\n')
+    if(action==='inspect')return route.fulfill({json:{row:tasks.find(t=>t.key===mode)}})
+    posts.push(body)
+    if(action==='submit'){
+      tasks=ids.split(',').map(id=>({key:'job'+id,id,mode,created:1700000000,message:'等待处理',state:'queued'}))
+      if(batchFixture){
+        for(const t of tasks){
+          t.state=t.id==='777'?'failed':'done'
+          t.message=t.id==='777'?'模拟下载失败':'已完成'
+          if(t.state==='done')batchItems.find(m=>m.id===t.id).manifest='2'
+        }
+      }else if(downloadCase==='empty'||downloadCase==='installed')tasks=[]
+      else Object.assign(tasks[0],{state:'waiting',approval:'approve'+ids,direct:downloadCase==='offline',dependencies:[{id:'777',name:'前置库',installed:true},{id:'888',name:'新前置',installed:false}]})
+    }else if(action==='approve'||action==='clear'||action==='cancel')tasks=[]
+    return route.fulfill({json:{workshop:{tasks}}})
+  }
   if(batchFixture){
     if(body?.startsWith('catalog\ncheck\n'))return route.fulfill({json:{ticket:'batch-check'}})
     if(body==='catalog\npoll\nbatch-check')return route.fulfill({json:{rows:batchItems.map(m=>({...m,manifest:'2'}))}})
@@ -123,9 +140,9 @@ async function test(browser){
   if(body==='catalog\npoll\n56')return route.fulfill({json:{plan:'56',items:[{id:'888',name:'新前置',installed:false},{id:'123',name:'测试模组',installed:true}]}})
   if(body?.startsWith('catalog\n')&&!body.includes('poll'))clientQuery=body==='catalog\ncheck\n789'
   if(clientQuery&&body?.startsWith('catalog\npoll'))return route.fulfill({json:{rows:[],clientIds:['789'],pages:1}})
-  if(body?.startsWith('catalog\n'))return route.fulfill({json:body.includes('poll')?{rows:[{id:'456',name:'在线测试模组',author:'测试作者',description:'模组介绍与使用说明',bytes:16777216,updated:1788888888}],pages:1}:{ticket:'1'}})
+  if(body?.startsWith('catalog\n'))return route.fulfill({json:body.includes('poll')?{rows:[{id:'456',name:'在线测试模组',author:'测试作者',description:'模组介绍与使用说明',bytes:16777216,updated:1788888888}],pages:2}:{ticket:'1'}})
   if(path==='api/rooms'&&route.request().method()==='POST')posts.push(route.request().postData())
-  const data={'api/rooms':{rooms,workshop:batchFixture?{items:batchItems,steam:true,job:batchJob}:{items:[{id:'123',ready:true,name:'测试模组',requires:['777']},{id:'777',ready:true,name:'前置库'}],steam:true,job:cardJob},globalRev:'r1',starEngine:{installed:'1.2.2',version:'1.2.2',checkedAt},engine:{installed:'3.4.3',checkedAt,version:'3.4.3',autoUpdate:posts.includes('engine\nauto-on')},nextPort:11001,benchmark:{result:score}},'api/snapshot':{writable:true,available:8100000,cores:4,total:16777216,disk:450000000,load1:0.65,system:'1.2',cpu:'示例处理器',arch:'x86_64'},'api/steam':{updates:{checkedAt,steam:1794537082,game:27075230},version:'1794537082',installed:true,status:'',ld32:true,logs:[],game:{ready:true,task:'',logs:[],build:'26971990',version:'719123'}}}
+  const data={'api/rooms':{rooms,workshop:batchFixture?{tasks,items:batchItems,steam:true,job:batchJob}:{tasks,items:[{id:'123',ready:true,name:'测试模组',requires:['777']},{id:'777',ready:true,name:'前置库'}],steam:true,job:cardJob},globalRev:'r1',starEngine:{installed:'1.2.2',version:'1.2.2',checkedAt},engine:{installed:'3.4.3',checkedAt,version:'3.4.3',autoUpdate:posts.includes('engine\nauto-on')},nextPort:11001,benchmark:{result:score}},'api/snapshot':{writable:true,available:8100000,cores:4,total:16777216,disk:450000000,load1:0.65,system:'1.2',cpu:'示例处理器',arch:'x86_64'},'api/steam':{updates:{checkedAt,steam:1794537082,game:27075230},version:'1794537082',installed:true,status:'',ld32:true,logs:[],game:{ready:true,task:'',logs:[],build:'26971990',version:'719123'}}}
   if(path==='api/snapshot' && holdSnapshot)await holdSnapshot
   if(data[path])return route.fulfill({json:data[path]})
   if(path==='icon.png')return route.fulfill({path:'packaging/fnos/ICON.PNG',contentType:'image/png'})
@@ -318,7 +335,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.15.0.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.16.0.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -408,7 +425,7 @@ async function test(browser){
    assert.ok(layout.columns>=min&&layout.width<400)
    if(width===1920){
      await page.locator('.worldCard img').first().evaluate(img=>img.decode())
-     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.15.0.png'})
+     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.16.0.png'})
      await page.locator('#worldSearch').fill('season_start')
      await page.locator('#generation').click()
      await page.locator('#worldSearch').fill('season_start')
@@ -468,7 +485,7 @@ async function test(browser){
    assert.ok(await page.locator('#starPanel').evaluate(el=>el.scrollWidth<=el.clientWidth))
    const card=page.locator('#jitPanel')
    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
-   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.15.0-'+width+'.png'})
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.16.0-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
@@ -537,7 +554,7 @@ async function test(browser){
    await sent
  }
  await page.locator('#jitPanel .settings summary').click()
- assert.equal(await page.locator('nav a').count(),6)
+ assert.equal(await page.locator('nav a').count(),7)
  await click('性能中心')
  await page.getByText('示例处理器').waitFor()
  assert.deepEqual(await page.locator('.sections a').allTextContents(),['设备信息','实时监控'])
@@ -603,7 +620,7 @@ async function test(browser){
  await page.locator('.shell:not(.dark)').waitFor()
  await page.waitForTimeout(350)
  await checkFixedHeader()
- if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.15.0.png',fullPage:true})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.16.0.png',fullPage:true})
  for(const n of ['5','15','30','60'])await pick('趋势时间范围','最近 '+n+' 分钟')
  for(const i of ['CPU 趋势','内存趋势','模拟速度趋势','实体趋势','玩家趋势'])await pick('趋势指标',i)
  await page.getByText('玩家峰值 2 人').waitFor()
@@ -778,6 +795,7 @@ async function test(browser){
  await page.locator('#question-title').waitFor()
  assert.match(await page.locator('#question-title').innerText(),/未能检查前置/)
  await page.keyboard.press('Escape')
+ tasks=[]
  await click('网络设置与诊断')
  await click('检测 NAS 网络')
  await page.getByText(/DNS 域名解析失败/).waitFor()
@@ -827,7 +845,7 @@ async function test(browser){
      await page.setViewportSize({width,height:width===390?1700:1080})
      await settings.screenshot({path:'dist/proxy-'+width+'.png'})
    }
-   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.15.0.png'})
+   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.16.0.png'})
  }
  await page.setViewportSize({width:390,height:820})
  await proxy.fill('other.test')
@@ -860,7 +878,7 @@ async function test(browser){
  assert(await page.locator('.workshop').first().evaluate(e=>e.scrollWidth<=e.clientWidth+1))
  if(process.env.MOD_PREVIEW){
    await page.waitForTimeout(450)
-   await page.screenshot({path:'dist/mods-0.15.0.png'})
+   await page.screenshot({path:'dist/mods-0.16.0.png'})
  }
  await page.locator('.catalog-open').click()
  await profile.getByText('98.0%',{exact:true}).waitFor()
@@ -868,13 +886,13 @@ async function test(browser){
  assert.match(await profile.innerText(),/untrusted/)
  assert(await page.locator('.n-drawer').evaluate(el=>el.getBoundingClientRect().width<=innerWidth&&el.scrollWidth<=el.clientWidth+1))
  downloadCase='empty'
- const direct=page.waitForRequest(req=>req.postData()==='workshop\nbundle\n58')
+ const direct=page.waitForRequest(req=>req.postData()==='tasks\nsubmit\nadd\n456')
  await page.locator('.n-drawer-footer button').click()
  await direct
  assert(!await page.locator('#question-title').isVisible())
  await profile.waitFor({state:'hidden'})
  downloadCase='installed'
- const skip=page.waitForRequest(req=>req.postData()==='workshop\nbundle\n59')
+ const skip=page.waitForRequest(req=>req.postData()==='tasks\nsubmit\nadd\n456')
  await page.getByRole('button',{name:'下载',exact:true}).click()
  await skip
  assert(!await page.locator('#question-title').isVisible())
@@ -907,6 +925,9 @@ async function test(browser){
  await workshopTab()
  assert(await page.locator('.catalog-open').isVisible())
  assert.equal(trendRequests,1)
+ assert(await page.locator('.pager').evaluate(p=>p.previousElementSibling.classList.contains('catalog')))
+ await click('下一页')
+ await page.getByText('第 2 / 2 页',{exact:true}).waitFor()
  await click('收起结果')
  await page.locator('.workshop input').first().fill('https://steamcommunity.com/sharedfiles/filedetails/?id=456&lang=zh')
  await click('下载模组')
@@ -915,7 +936,7 @@ async function test(browser){
  assert.match(await page.locator('#question-body').innerText(),/已安装 · 前置库/)
  await click('一起下载')
  await page.waitForTimeout(300)
- assert.equal(posts.at(-1),'workshop\nbundle\n55')
+ assert.equal(posts.at(-1),'tasks\napprove\njob456\napprove456')
  await libraryTab()
  assert.equal(await page.locator('.mod-library .filter-mods input').inputValue(),'前置库')
  await page.locator('.mod-library .filter-mods input').fill('')
@@ -935,7 +956,7 @@ async function test(browser){
  await click('下载前置')
  await page.setViewportSize({width:390,height:820})
  await page.waitForTimeout(300)
- assert.equal(posts.at(-1),'workshop\nbundle\n56')
+ assert.equal(posts.at(-1),'tasks\napprove\njob123\napprove123')
  const configureMods=page.locator('.workshop button').filter({hasText:'配置房间模组'})
  assert(await configureMods.isDisabled())
  rooms[1].phase=''
@@ -1006,8 +1027,9 @@ async function test(browser){
  await page.locator('.bulk .n-checkbox').click()
  await click('批量更新 · 3')
  await click('开始更新')
- await page.locator('.feedback .warn[role=alert]').filter({hasText:'已完成 1 / 3'}).waitFor({timeout:11000})
- assert.deepEqual(posts.filter(t=>t.startsWith('workshop\nupgrade\n')),['workshop\nupgrade\n123','workshop\nupgrade\n777'])
+ await page.getByText(/已提交 3 项后台任务/).waitFor()
+ assert.equal(posts.at(-1),'tasks\nsubmit\nupdate\n123,777,999')
+ assert.equal(posts.filter(t=>t.startsWith('workshop\nupgrade\n')).length,0)
  await filterMods(/^未使用/)
  await page.locator('.bulk .n-checkbox').click()
  assert(await page.locator('.bulk').evaluate(e=>e.scrollWidth<=e.clientWidth+1))
@@ -1019,8 +1041,18 @@ async function test(browser){
  await selectMod('123')
  await page.locator('.bulk').getByText('检查前置',{exact:true}).click()
  await click('开始检查')
- await page.getByText('检查前置已完成 1 / 1',{exact:true}).waitFor()
- assert.equal(posts.at(-1),'workshop\nbundle\n123')
+ await page.getByText(/已提交 1 项后台任务/).waitFor()
+ assert.equal(posts.at(-1),'tasks\nsubmit\nrepair\n123')
+ tasks=[{key:'job777',id:'777',state:'failed',mode:'update',message:'模拟下载失败',created:1700000000},{key:'job123',id:'123',state:'queued',mode:'repair',message:'等待处理',created:1700000000}]
+ await page.locator('nav a[href="#/tasks"]').click()
+ await page.getByLabel('刷新',{exact:true}).click()
+ await page.locator('.tasks').getByText('模拟下载失败',{exact:true}).waitFor()
+ await page.setViewportSize({width:390,height:720})
+ await page.waitForTimeout(350)
+ assert(await page.locator('.tasks').evaluate(e=>e.scrollWidth<=e.clientWidth+1))
+ await page.locator('.tasks').getByText('取消任务',{exact:true}).click()
+ await page.locator('.tasks .entry').first().waitFor({state:'detached'})
+ assert.equal(posts.at(-1),'tasks\ncancel\njob123')
  assert.deepEqual(errors,[])
  console.log('Vue gateway CSP, navigation, edit, tools, token, mobile OK')
 }

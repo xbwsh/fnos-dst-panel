@@ -36,6 +36,7 @@ fn main() -> io::Result<()> {
     steam::jit::recover(&data()).map_err(io::Error::other)?;
     steam::jit::schedule(data());
     steam::catalog::schedule(data());
+    steam::workshop::queue::initialize(&data());
     // Submit timers through the same serialized dispatcher as manual room operations.
     std::thread::spawn(|| loop {
         std::thread::sleep(Duration::from_secs(60));
@@ -56,7 +57,10 @@ fn main() -> io::Result<()> {
         if s.read_exact(&mut req).is_err() {
             continue;
         }
-        if &req == b"rooms-list\n" {
+        if &req == b"queue-pump\n" {
+            steam::workshop::queue::pump(&data());
+            let _ = s.write_all(br#"{"protocol":1,"ok":true}"#);
+        } else if &req == b"rooms-list\n" {
             let _ = s.write_all(rooms::request(&data(), None).as_bytes());
         } else if &req == b"rooms-save\n" {
             let mut body = String::new();

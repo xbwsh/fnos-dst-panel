@@ -23,7 +23,14 @@ export interface Benchmark {
   wait:number
   result:null|{single:number;multi:number;workers:number;writeUs:number|null;readUs:number|null;at:number}
 }
+export interface ModTask {
+  key:string;id:string;mode:'add'|'update'|'repair';name?:string
+  state:'queued'|'checking'|'waiting'|'ready'|'running'|'failed'|'cancelled'|'done'
+  message:string;created:number;changed:number;approval?:string;direct?:boolean
+  dependencies?:{id:string;name:string;installed:boolean}[]
+}
 export interface Workshop {
+  tasks?:ModTask[]
   steam:boolean
   items:{id:string,manifest?:string,requires?:string[],client?:boolean,ready:boolean,name?:string,author?:string,version?:string,bytes?:number}[]
   job:null|{id:string,rootId:string,position:number,count:number,bytes:number,update:boolean,stage:'running'|'failed'|'cancelled'|'done',message:string,elapsed:number,control:null|{id:string,canCancel:boolean,cancelling:boolean}}

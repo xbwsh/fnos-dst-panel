@@ -1,5 +1,6 @@
 //! Workshop items are immutable after publication. No mod Lua runs in the panel.
 use super::*;
+pub mod queue;
 use std::sync::Mutex;
 type R<T> = Result<T, &'static str>;
 const IO: &str = "模组目录读写失败，请检查存储空间及权限";
@@ -275,12 +276,17 @@ pub fn info(root: &Path) -> String {
             )
         },
     );
+    drop(slot);
+    let tasks = queue::snapshot();
     format!(
-        r#"{{"items":[{entries}],"job":{job},"steam":{}}}"#,
+        r#"{{"items":[{entries}],"job":{job},"tasks":{tasks},"steam":{}}}"#,
         installed(&root.join(LIVE))
     )
 }
 pub fn remove(root: &Path, id: &str) -> R<()> {
+    if queue::reserved(id) {
+        return Err("请先在任务中心取消该模组的任务");
+    }
     if !valid(id) {
         return Err("模组编号无效");
     }

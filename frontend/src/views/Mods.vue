@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import {computed,inject,ref,onBeforeUnmount,watch} from 'vue'
+import {computed,inject,ref,onBeforeUnmount,watch,nextTick} from 'vue'
 import {fetchCatalog,type Preview} from '../management/catalog'
+import {activeTask,confirmTask,sendTask,stateText} from '../management/tasks'
+import type {ModTask} from '../api'
 import ModTransfer from './ModTransfer.vue'
 import ModDetail from './ModDetail.vue'
 import {useRoute,useRouter} from 'vue-router'
@@ -43,11 +45,15 @@ const localDetail=computed(()=>library.value.items.find(m=>m.id===detailId.value
 const remoteDetail=computed(()=>results.value.find(m=>m.id===detailId.value)??records.value[detailId.value]??metadata.value[detailId.value])
 const search=ref(''),error=ref(''),busy=ref(false)
 const library=computed<Workshop>(()=>panel.management?.workshop??{steam:false,items:[],job:null})
-const job=computed(()=>library.value.job)
-const locked=computed(()=>busy.value||job.value?.stage==='running')
+const job=computed(()=>{
+  const current=library.value.job
+  if(current&&current.stage!=='running'&&queued(current.rootId))return null
+  return current
+})
+const locked=computed(()=>busy.value)
 interface Remote {id:string,name:string,author:string,description:string,image:string,manifest:string,bytes:number,updated:number,legacy:boolean}
 const sort=ref('trend'),term=ref(''),query=ref(''),results=ref<Remote[]>([]),page=ref(0),pages=ref(0)
-const checking=ref(false),loading=ref(false),updating=ref(false),stop=ref(false)
+const checking=ref(false),loading=ref(false),updating=ref(false)
 const records=ref<Record<string,Remote>>({}),checked=ref(false)
 const clientIds=ref(new Set<string>())
 const clientNotice='该模组仅供客户端使用，请在游戏客户端订阅，专服无需安装。'
@@ -61,9 +67,8 @@ const status=(m:Workshop['items'][number])=>{
 }
 const pending=computed(()=>library.value.items.filter(m=>status(m)==='可更新'))
 const size=(v:number)=>!v?'':v<1048576?Math.ceil(v/1024)+' KiB':(v/1048576).toFixed(2)+' MiB'
-const delay=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms))
 let gone=false
-onBeforeUnmount(()=>{gone=true;stop.value=true})
+onBeforeUnmount(()=>{gone=true})
 const summary=ref('')
 function routeInfo(data:{source:string,route:string,ms:number,retried:boolean,cacheAge?:number,notice?:string}){
   if(!data.source)return ''
@@ -143,17 +148,18 @@ const trending=ref(false)
 watch([tab,hasKey],([view,key])=>{
   if(view==='workshop'&&key&&!browsed&&!term.value.trim())void browse(1,true)
 },{immediate:true})
-async function browse(n=1,automatic=false){
+async function browse(n=1,automatic=false,flipping=false){
   if(loading.value)return
   const attempt=++sequence
   browsed=true
   trending.value=automatic
   loading.value=!automatic
   error.value='';summary.value=''
-  if(n===1)query.value=term.value.trim()
+  if(!flipping)query.value=term.value.trim()
   let painted=false
   function show(data:any){
     if(gone||attempt!==sequence)return
+    if(flipping&&!painted)void nextTick(()=>catalogTop.value?.scrollIntoView({block:'start'}))
     painted=true
     summary.value=routeInfo(data)+(data.ticket?' · 正在后台刷新':'')
     results.value=data.rows.filter((m:Remote)=>!clientOnly(m.id));page.value=n;pages.value=data.pages
@@ -168,7 +174,7 @@ async function browse(n=1,automatic=false){
   }catch(e){
     if(gone||attempt!==sequence)return
     if(painted)summary.value=summary.value.replace('正在后台刷新','刷新失败，保留缓存结果')
-    else{error.value=(e as Error).message;page.value=0;results.value=[]}
+    else{error.value=(e as Error).message;if(!flipping){page.value=0;results.value=[]}}
   }finally{if(attempt===sequence)loading.value=trending.value=false}
 }
 async function scan(){
@@ -181,8 +187,7 @@ async function scan(){
   }catch(e){error.value=(e as Error).message}
   finally{checking.value=false}
 }
-type PlanItem={id:string,name:string,installed:boolean}
-const planning=ref(''),notice=ref('')
+const notice=ref('')
 const label=(id:string)=>library.value.items.find(m=>m.id===id)?.name||metadata.value[id]?.name||records.value[id]?.name||id
 const currentRoom=computed(()=>panel.rooms.find(r=>r.id===roomId.value))
 watch(currentRoom,room=>{
@@ -302,75 +307,56 @@ const transfer=computed(()=>{
     onRetry:()=>j.update?update([j.rootId]):run(installed(j.rootId)?'repair':'add',j.rootId)
   }
 })
-const showPlanning=computed(()=>planning.value&&!progress.value&&!visibleIds.value.has(planning.value))
-async function review(id:string,mode:'add'|'repair'|'update'){
-  const repair=mode==='repair',upgrade=mode==='update'
-  if(clientOnly(id))throw Error(clientNotice)
-  if(mode==='add'&&installed(id))throw Error('模组已在库中，可在模组库检查前置')
-  notice.value=''
-  planning.value=id
-  let plan
+const tasks=computed(()=>(library.value.tasks||[]).filter(activeTask))
+const queued=(id:string)=>tasks.value.find(t=>t.id===id)
+const awaiting=computed(()=>tasks.value.filter(t=>t.state==='waiting').length)
+const promptIds=new Set<string>()
+let prompting=false
+async function showConfirmation(){
+  if(prompting||gone||document.hidden)return
+  const item=tasks.value.find(t=>t.state==='waiting'&&promptIds.has(t.id))
+  if(!item)return
+  prompting=true
+  promptIds.delete(item.id)
   try{
-    plan=hasKey.value===false?{unavailable:'未配置 Steam Web API Key'}:await catalog(['plan',id],false)
-  }finally{planning.value=''}
-  if(gone||(updating.value&&stop.value))return false
-  if(plan.unavailable){
-    if(repair)throw Error(plan.unavailable+'，无法检查前置模组')
-    const action=upgrade?'更新':'下载'
-    if(!await controls.requestConfirm('未能检查前置模组',plan.unavailable+'。仅'+action+'模组 '+id+' 可能导致缺少前置。请确认来源可信，并手动核对依赖。','仅'+action+'此项')||gone)return false
-    await postRoom(['workshop',mode,id].join('\n'))
-    return true
-  }
-  const list:PlanItem[]=plan.items
-  const main=list.at(-1)
-  if(!main||main.id!==id||!plan.plan)throw Error('前置清单无效，请重试')
-  if(main.installed!==(mode!=='add'))throw Error('模组库已变更，请刷新后重试')
-  const deps=list.slice(0,-1)
-  const missing=deps.filter(m=>!m.installed)
-  const lines=[(main.name||'工坊模组')+' · '+id,
-    ...deps.map(m=>(m.installed?'已安装':'待下载')+' · '+(m.name||'工坊模组')+'（'+m.id+'）')]
-  if(!deps.length)lines.push('Steam 未列出前置模组。')
-  if(repair&&!missing.length){
-    notice.value=lines.join(' · ')
-  }else if(missing.length){
-    const title='需要下载 '+missing.length+' 个前置模组'
-    lines.push(upgrade?'先安装缺少的前置，再更新此模组。':'按上列顺序下载，已安装的前置会跳过。不会自动修改房间。')
-    lines.push('请确认信任这些模组的来源，启用后专服会执行其代码。')
-    if(!await controls.requestConfirm(title,lines.join('\n'),upgrade?'补齐并更新':repair?'下载前置':'一起下载')||gone)return false
-  }
-  if((stop.value&&updating.value)||gone)return false
-  await postRoom(['workshop',upgrade?'upgrade':'bundle',plan.plan].join('\n'))
-  return repair&&!missing.length?'checked':true
+    await confirmTask(item,controls.requestConfirm,()=>!gone)
+    await panel.refresh()
+  }catch(e){error.value=(e as Error).message}
+  finally{prompting=false}
+}
+watch(tasks,()=>void showConfirmation())
+async function enqueue(ids:string[],mode:'add'|'repair'|'update'){
+  if(!ids.length)return
+  if(ids.some(clientOnly))throw Error(clientNotice)
+  const jobs=ids.filter(id=>!queued(id))
+  if(!jobs.length)throw Error('模组已在任务中心')
+  const response=await sendTask('submit',mode,jobs.join(','))
+  if(gone)return
+  if(jobs.length===1)promptIds.add(jobs[0])
+  notice.value='已提交 '+jobs.length+' 项后台任务，可离开页面。'
+  await panel.refresh()
+  if(gone)return
+  const first=response.workshop?.tasks?.find((t:ModTask)=>t.id===jobs[0]&&activeTask(t))
+  if(first?.state==='waiting')await showConfirmation()
 }
 async function update(ids:string[],repair=false){
   if(!ids.length||working.value)return
   const title=repair?'检查前置':'更新'
-  const hint=repair?'逐个查询已声明的前置，缺少文件时会单独确认下载。':'请先停止所有房间并备份存档。新文件将供所有引用房间使用。'
-  if(!await controls.requestConfirm(title+' · '+ids.length+' 个模组',[describe(ids),hint,'离开模组管理页面会停止后续排队。'].join('\n'),repair?'开始检查':'开始更新')||gone)return
-  updating.value=true;stop.value=false;error.value=notice.value=''
-  let done=0
-  try{
-    for(const id of ids){
-      if(stop.value||gone)break
-      progress.value=title+' '+(done+1)+' / '+ids.length+' · '+label(id)
-      const result=await review(id,repair?'repair':'update')
-      if(!result)break
-      if(result==='checked')await panel.refresh()
-      else while(!gone){
-        await delay(1000)
-        if(document.hidden)continue
-        await panel.refresh()
-        if(panel.error)throw Error('刷新失败，已停止后续任务')
-        const j=job.value
-        if(j?.rootId!==id||j.update===repair)throw Error('任务已更换，已停止后续操作')
-        if(j.stage==='done')break
-        if(j.stage!=='running')throw Error(j.message)
-      }
-      done++
-    }
-    notice.value=title+'已完成 '+done+' / '+ids.length+(done<ids.length?'，后续任务已停止':'')
-  }catch(e){error.value=title+'已完成 '+done+' / '+ids.length+'，后续已停止。'+(e as Error).message}
-  finally{updating.value=false;progress.value=''}
+  const hint=repair?'发现缺失的前置时，请在任务中心确认下载。':'请先停止所有房间并备份存档。新文件将供所有引用房间使用。'
+  if(!await controls.requestConfirm(title+' · '+ids.length+' 个模组',[describe(ids),hint,'后台逐项执行，离开页面后仍会继续。'].join('\n'),repair?'开始检查':'开始更新')||gone)return
+  updating.value=true;error.value=notice.value=''
+  try{await enqueue(ids,repair?'repair':'update')}
+  catch(e){error.value=(e as Error).message}
+  finally{updating.value=false}
+}
+const catalogTop=ref<HTMLElement>()
+const pageNumbers=computed(()=>{
+  const first=Math.min(Math.max(1,page.value-2),Math.max(1,pages.value-4))
+  return Array.from({length:Math.min(5,pages.value)},(_,i)=>first+i)
+})
+async function flip(n:number){
+  if(loading.value||n<1||n>pages.value||n===page.value)return
+  await browse(n,false,true)
 }
 function parseId(raw:string){
   let id=raw.trim()
@@ -389,7 +375,6 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
   busy.value=true
   try{
     if(action==='cancel'){
-      stop.value=true
       const response=await fetch('/app/dstpanel/api/task/cancel',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(12000),headers:{'X-DST-Action':'steamcmd','X-DST-Task':value}})
       const data=await response.json()
       if(!response.ok||!data.accepted)throw Error(data.error||'任务已结束或更换，请刷新')
@@ -400,7 +385,7 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
         if(!await controls.requestConfirm('移除模组 '+id,'将删除此模组的本地文件。下次使用需要重新下载。','移除','error'))return
         await postRoom('workshop\nremove\n'+id)
       }else{
-        if(!await review(id,action))return
+        await enqueue([id],action);return
       }
     }
     await panel.refresh()
@@ -414,23 +399,28 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
     <NTab name="workshop">创意工坊</NTab>
     <NTab name="library">模组库 · {{library.items.length}}</NTab>
   </NTabs>
+  <div class="task-link">
+    <small>{{tasks.length?'后台任务 '+tasks.length+' 项'+(awaiting?' · '+awaiting+' 项待确认':''):'下载与更新会在后台继续执行'}}</small>
+    <RouterLink to="/tasks">任务中心 →</RouterLink>
+  </div>
   <ModDetail v-if="detailId" :key="detailId" :id="detailId" :name="localDetail?.name||remoteDetail?.name||'工坊模组 '+detailId"
     :image="covers[detailId]||remoteDetail?.image" :author="remoteDetail?.author" :description="remoteDetail?.description"
-    :legacy="remoteDetail?.legacy" :locked="locked||updating||clientOnly(detailId)" :library="library" :query="queryWorkshop"
+    :legacy="remoteDetail?.legacy" :locked="locked||updating||clientOnly(detailId)||!!queued(detailId)" :library="library" :query="queryWorkshop"
     @close="detailId=''" @locate="locate" @download="download"/>
-  <div v-if="(transfer&&!owner)||error||showPlanning||notice||progress" class="feedback">
+  <div v-if="(transfer&&!owner)||error||notice||progress" class="feedback">
     <ModTransfer v-if="transfer&&!owner" v-bind="transfer" fallback/>
     <div v-if="progress" role="status" class="flex gap-2 flex-wrap items-center">{{progress}}
-      <NButton v-if="updating" size="small" :disabled="stop" @click="stop=true">{{stop?'即将停止':'停止排队'}}</NButton>
     </div>
-    <p v-if="showPlanning" role="status">正在检查 {{label(planning)}} 的前置模组…</p>
     <p v-if="notice" role="status">{{notice}}</p>
     <p v-if="error" role="alert" class="warn">{{error}}</p>
   </div>
-  <article v-show="tab==='workshop'" class="workshop">
+  <article ref="catalogTop" v-show="tab==='workshop'" class="workshop">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2>发现模组</h2>
-      <RouterLink to="/network">网络设置与诊断</RouterLink>
+      <div class="flex items-center gap-3 flex-wrap">
+        <NButton v-if="page" size="small" quaternary @click="page=0">收起结果</NButton>
+        <RouterLink to="/network">网络设置与诊断</RouterLink>
+      </div>
     </div>
     <p v-if="hasKey===false">按名称搜索或查看排行，请先<RouterLink to="/network">配置 Steam Web API Key</RouterLink>。也可以直接输入工坊 ID 或物品链接。</p>
     <form @submit.prevent="browse()">
@@ -439,7 +429,7 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
         :options="[{value:'trend',label:'热门排行'},{value:'mostrecent',label:'最新发布'},{value:'lastupdated',label:'最近更新'}]"
         @update:value="browse()"/>
       <NButton attr-type="submit" type="primary" :disabled="hasKey===false&&!parseId(term)||trending&&!term.trim()" :loading="loading">{{hasKey===false?'查询详情':term.trim()?'搜索':sort==='trend'?'浏览热门':'浏览排行'}}</NButton>
-      <NButton v-if="parseId(term)&&!clientOnly(parseId(term))" :disabled="loading||locked||updating||!library.steam" @click="run('add',term)"><Download :size="16"/> 下载模组</NButton>
+      <NButton v-if="parseId(term)&&!clientOnly(parseId(term))" :disabled="loading||locked||updating||!!queued(parseId(term))||!library.steam" @click="run('add',term)"><Download :size="16"/> 下载模组</NButton>
     </form>
     <small v-if="trending" role="status">正在加载热门模组…</small>
     <small v-else-if="loading" role="status">正在连接 Steam，遇到网络故障会自动重试…</small>
@@ -447,12 +437,6 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
     <p v-if="panel.management&&!library.steam">需要先到 <RouterLink to="/tools">安装与更新</RouterLink> 安装 SteamCMD。</p>
     <p v-else>下载前会检查 Steam 声明的前置模组，过滤仅客户端模组。点击封面或名称查看详情。</p>
     <template v-if="page">
-      <div class="flex items-center flex-wrap gap-3">
-        <NButton size="small" :disabled="loading||page<=1" @click="browse(page-1)">上一页</NButton>
-        <span>{{page}} / {{pages||1}}</span>
-        <NButton size="small" :disabled="loading||page>=pages" @click="browse(page+1)">下一页</NButton>
-        <NButton size="small" quaternary @click="page=0">收起结果</NButton>
-      </div>
       <p v-if="!results.length">没有找到匹配的饥荒联机版模组。</p>
       <div class="catalog">
         <section v-for="m in results" :key="m.id" :class="{downloading:owner===m.id&&job?.stage==='running'}">
@@ -465,10 +449,23 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
             <p :title="m.description">{{m.description}}</p>
             <div class="flex items-center justify-between gap-2">
               <small>{{size(m.bytes)}} · {{new Date(m.updated*1000).toLocaleDateString()}}</small>
-              <NButton size="small" :loading="planning===m.id" :disabled="locked||updating||installed(m.id)||m.legacy||!library.steam" @click="run('add',m.id)">{{planning===m.id?'检查前置':installed(m.id)?'已下载':m.legacy?'旧版暂不支持':'下载'}}</NButton>
+              <NButton size="small" :loading="queued(m.id)?.state==='checking'" :disabled="locked||updating||!!queued(m.id)||installed(m.id)||m.legacy||!library.steam" @click="run('add',m.id)">{{queued(m.id)?stateText[queued(m.id)!.state]:installed(m.id)?'已下载':m.legacy?'旧版暂不支持':'下载'}}</NButton>
             </div>
           </template>
         </section>
+      </div>
+      <div class="pager" aria-label="工坊翻页">
+        <NButton size="small" :disabled="loading||page<=1" @click="flip(page-1)">上一页</NButton>
+        <div class="page-numbers" v-if="pages>2">
+          <NButton v-if="pageNumbers[0]>1" size="small" :disabled="loading" @click="flip(1)">1</NButton>
+          <span v-if="pageNumbers[0]>2">…</span>
+          <NButton v-for="n in pageNumbers" :key="n" size="small" :aria-current="n===page?'page':undefined" :type="n===page?'primary':'default'" :disabled="loading" @click="flip(n)">{{n}}</NButton>
+          <span v-if="(pageNumbers.at(-1)??0) < pages-1">…</span>
+          <NButton v-if="(pageNumbers.at(-1)??0) < pages" size="small" :disabled="loading" @click="flip(pages)">{{pages}}</NButton>
+        </div>
+        <span :class="{'compact-page':pages>2}" aria-live="polite">第 {{page}} / {{pages||1}} 页</span>
+        <NButton size="small" type="primary" :disabled="loading||page>=pages" @click="flip(page+1)">下一页</NButton>
+
       </div>
     </template>
   </article>
@@ -535,11 +532,11 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
         <small v-if="item.state?.cave&&!viewRoom?.caves">洞穴已关闭，保留勾选</small>
         <small>{{item.references.length?'已引用 · '+item.references.join('、'):item.used?'草稿已勾选':'未被房间引用'}}</small>
       </div>
-      <small class="mod-status">{{status(item)}}</small>
+      <small class="mod-status">{{queued(item.id)?stateText[queued(item.id)!.state]:status(item)}}</small>
       <div class="mod-actions">
-        <NButton v-if="item.ready&&!clientOnly(item.id)" class="check-requires" size="small" :loading="planning===item.id" :disabled="locked||checking||updating" @click="run('repair',item.id)">检查前置</NButton>
-        <NButton v-if="!clientOnly(item.id)" size="small" :disabled="locked||checking||updating" @click="update([item.id])">{{status(item)==='可更新'?'更新':'重新下载'}}</NButton>
-        <NButton size="small" :disabled="working||item.used" @click="run('remove',item.id)">移除</NButton>
+        <NButton v-if="item.ready&&!clientOnly(item.id)" class="check-requires" size="small" :loading="queued(item.id)?.state==='checking'" :disabled="locked||checking||updating||!!queued(item.id)" @click="run('repair',item.id)">检查前置</NButton>
+        <NButton v-if="!clientOnly(item.id)" size="small" :disabled="locked||checking||updating||!!queued(item.id)" @click="update([item.id])">{{status(item)==='可更新'?'更新':'重新下载'}}</NButton>
+        <NButton size="small" :disabled="working||item.used||!!queued(item.id)" @click="run('remove',item.id)">移除</NButton>
       </div>
       <ModTransfer v-if="transfer&&owner===item.id" v-bind="transfer"/>
     </div>
@@ -547,6 +544,17 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
 </template>
 
 <style scoped>
+.task-link,.pager{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.task-link{justify-content:space-between;margin:0 0 14px;color:var(--sub)}
+.task-link a{font-weight:600;color:var(--accent)}
+.pager{justify-content:center;padding-top:17px;border-top:1px solid var(--line);font-size:14px}
+.pager span{font-variant-numeric:tabular-nums;color:var(--sub)}
+.pager{container-type:inline-size}
+.page-numbers{display:flex;gap:6px;align-items:center}
+.compact-page{display:none}
+@container(max-width:660px){.page-numbers{display:none}.pager .compact-page{display:inline}}
+@media(max-width:540px){.pager{gap:8px}}
+
 .workshop{display:grid;gap:16px;margin-bottom:18px;overflow-wrap:anywhere}
 form{display:flex;gap:12px;align-items:center}
 form .n-input{min-width:0;flex:1}
