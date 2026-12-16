@@ -6,6 +6,7 @@ const LIMIT_ERR: &str = "存档超出限制（解压 2 GiB、单文件 512 MiB�
 const UNSAFE: &str = "压缩包有不安全路径、链接、重复文件或多个房间";
 const MAX: u64 = 2 * 1024 * 1024 * 1024;
 const FILE: u64 = 512 * 1024 * 1024;
+const UPLOAD: &str = "压缩包超过 512 MiB 上传上限";
 #[derive(Default)]
 struct Extract {
     prefix: Option<String>,
@@ -15,12 +16,23 @@ struct Extract {
     identified: BTreeSet<String>,
 }
 impl Extract {
-    fn entry(&mut self, dir: &Path, name: &str, len: u64, reader: &mut dyn Read) -> Result<()> {
+    fn entry(
+        &mut self,
+        dir: Option<&Path>,
+        name: &str,
+        len: u64,
+        reader: &mut dyn Read,
+    ) -> Result<()> {
         self.count += 1;
         if self.count > 50000 || len > FILE || len > MAX - self.bytes {
             return Err(LIMIT_ERR);
         }
         self.bytes += len;
+        // A literal backslash in a Linux filename would become another path
+        // on import. Do not mark such a local package as round-trippable.
+        if dir.is_none() && name.contains('\\') {
+            return Err(UNSAFE);
+        }
         let clean = name.replace('\\', "/");
         let clean = clean.strip_prefix("./").unwrap_or(&clean);
         let parts: Vec<_> = clean.split('/').collect();
@@ -60,6 +72,12 @@ impl Extract {
         {
             self.identified.insert(shard);
         }
+        let Some(dir) = dir else {
+            if io::copy(&mut reader.take(len + 1), &mut io::sink()).map_err(|_| BAD)? != len {
+                return Err(BAD);
+            }
+            return Ok(());
+        };
         let path = dir.join(parts[i..].join("/"));
         private_dir(path.parent().ok_or(IO)?)?;
         let mut out = fs::OpenOptions::new()
@@ -74,8 +92,16 @@ impl Extract {
         Ok(())
     }
 }
-pub(super) fn unpack(input: fs::File, dir: &Path, external: bool) -> Result<()> {
+// A dry run walks the actual tar stream, including headers, directory count,
+// paths and size limits. No second copy of the save is required on disk.
+pub(super) fn check_export(path: &Path) -> Result<()> {
+    unpack(disk(fs::File::open(path))?, None, true)
+}
+fn unpack(input: fs::File, dir: Option<&Path>, external: bool) -> Result<()> {
     use std::io::{BufReader, Seek};
+    if external && disk(input.metadata())?.len() > FILE {
+        return Err(UPLOAD);
+    }
     let mut file = BufReader::new(input);
     let mut header = [0u8; 2];
     file.read_exact(&mut header).map_err(|_| BAD)?;
@@ -127,8 +153,17 @@ pub(super) fn unpack(input: fs::File, dir: &Path, external: bool) -> Result<()> 
     } else {
         return Err("仅支持 ZIP 或 tar.gz 格式");
     }
-    if state.found.is_empty() || external && state.found != state.identified {
+    if state.found.is_empty() {
         return Err(INVALID);
+    }
+    if external && state.found != state.identified {
+        return Err(if state.identified.is_empty() && state.found.len() == 2 {
+            "地面和洞穴均缺少有效索引或数字快照"
+        } else if state.found.contains("Master") && !state.identified.contains("Master") {
+            "地面缺少有效索引或数字快照"
+        } else {
+            "洞穴缺少有效索引或数字快照"
+        });
     }
     Ok(())
 }
@@ -137,7 +172,7 @@ pub(super) fn import(base: &Path, path: &Path) -> Result<()> {
     let stage = base.join(".unpack");
     private_dir(&stage)?;
     let file = disk(fs::File::open(path))?;
-    unpack(file, &stage, true)?;
+    unpack(file, Some(&stage), true)?;
     create_kind(base, &stage, "import")
 }
 
@@ -150,6 +185,6 @@ pub(super) fn migrate(base: &Path, src: &Path, key: &str) -> Result<()> {
     }
     let stage = base.join(".unpack");
     private_dir(&stage)?;
-    unpack(file, &stage, false)?;
+    unpack(file, Some(&stage), false)?;
     create_kind(base, &stage, "migration")
 }

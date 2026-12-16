@@ -23,7 +23,7 @@ const display=computed(()=>{
 })
 const name=(t:ModTask)=>t.name||workshop.value?.items.find(i=>i.id===t.id)?.name||'工坊模组 '+t.id
 const job=computed(()=>workshop.value?.job)
-const running=(t:ModTask)=>t.state==='running'&&job.value?.rootId===t.id
+const running=(t:ModTask)=>t.state==='running'&&job.value?.taskKey===t.key&&job.value.rootId===t.id
 const stamp=(at:number)=>new Date(at*1000).toLocaleString('zh-CN',{hour12:false})
 let gone=false
 onBeforeUnmount(()=>{gone=true})
@@ -41,7 +41,7 @@ async function act(action:'approve'|'cancel'|'retry'|'clear',task?:ModTask){
      }else await sendTask(action,task.key)
    }
    await panel.refresh()
- }catch(e){error.value=(e as Error).message}
+ }catch(e){error.value=(e as Error).message;await panel.refresh()}
  finally{pending.value=''}
 }
 </script>
@@ -99,7 +99,7 @@ small,p{color:var(--sub);display:block;margin-top:5px}
 @media(prefers-reduced-motion:no-preference){.meter i{animation:slide 1.4s ease-in-out infinite alternate}}
 @keyframes slide{to{transform:translateX(150%)}}
 .state{background:var(--bg);border-radius:var(--dst-radius-pill);padding:5px 11px;width:fit-content;font-size:13px}
-.waiting,.failed,.warn{color:var(--warn)}
+.waiting,.blocked,.failed,.warn{color:var(--warn)}
 .done,.checking,.running{color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,var(--card))}
 .empty{text-align:center;color:var(--sub);padding:38px 0}
 @media(prefers-reduced-motion:no-preference){.state svg{animation:turn 1.4s linear infinite}}

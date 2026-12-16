@@ -55,6 +55,8 @@ dd,.detail b{text-align:right;overflow-wrap:anywhere}
 .badge{padding:4px 10px;background:var(--bg);border-radius:var(--dst-radius-pill);font-size:13px;flex:none}
 .good,.primary{color:var(--accent);font-weight:600}
 .warn,.notice{color:var(--warn)}
+.refresh-warning{padding:8px var(--gutter);color:var(--warn);background:var(--card);border-bottom:1px solid var(--line);font-size:14px}
+.session-expired{padding:2rem;text-align:center}
 @media(min-width:821px){
  aside{overflow-x:hidden;white-space:nowrap;--slide:220ms cubic-bezier(.22,.75,.25,1)}
  .collapsed aside{width:80px}

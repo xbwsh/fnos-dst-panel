@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {panelFetch} from '../gateway'
 import {computed,inject,ref,onBeforeUnmount,watch,nextTick} from 'vue'
 import {fetchCatalog,type Preview} from '../management/catalog'
 import {activeTask,confirmTask,sendTask,stateText} from '../management/tasks'
@@ -47,6 +48,7 @@ const search=ref(''),error=ref(''),busy=ref(false)
 const library=computed<Workshop>(()=>panel.management?.workshop??{steam:false,items:[],job:null})
 const job=computed(()=>{
   const current=library.value.job
+  if(current?.taskKey&&!library.value.tasks?.some(t=>t.key===current.taskKey&&t.id===current.rootId))return null
   if(current&&current.stage!=='running'&&queued(current.rootId))return null
   return current
 })
@@ -322,7 +324,7 @@ async function showConfirmation(){
   try{
     await confirmTask(item,controls.requestConfirm,()=>!gone)
     await panel.refresh()
-  }catch(e){error.value=(e as Error).message}
+  }catch(e){error.value=(e as Error).message;await panel.refresh()}
   finally{prompting=false}
 }
 watch(tasks,()=>void showConfirmation())
@@ -377,7 +379,7 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
   busy.value=true
   try{
     if(action==='cancel'){
-      const response=await fetch('/app/dstpanel/api/task/cancel',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(12000),headers:{'X-DST-Action':'steamcmd','X-DST-Task':value}})
+      const response=await panelFetch('/app/dstpanel/api/task/cancel',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(12000),headers:{'X-DST-Action':'steamcmd','X-DST-Task':value}})
       const data=await response.json()
       if(!response.ok||!data.accepted)throw Error(data.error||'任务已结束或更换，请刷新')
     }else{

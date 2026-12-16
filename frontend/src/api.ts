@@ -1,3 +1,4 @@
+import {panelFetch} from './gateway'
 export interface Metric {
   world:'Master'|'Caves'
   cpu:number|null
@@ -25,7 +26,7 @@ export interface Benchmark {
 }
 export interface ModTask {
   key:string;id:string;mode:'add'|'update'|'repair';name?:string
-  state:'queued'|'checking'|'waiting'|'ready'|'running'|'failed'|'cancelled'|'done'
+  state:'queued'|'checking'|'waiting'|'blocked'|'ready'|'running'|'failed'|'cancelled'|'done'
   message:string;created:number;changed:number;approval?:string;direct?:boolean
   dependencies?:{id:string;name:string;installed:boolean}[]
 }
@@ -41,7 +42,7 @@ export interface Workshop {
   tasks?:ModTask[]
   steam:boolean
   items:{id:string,manifest?:string,requires?:string[],client?:boolean,ready:boolean,name?:string,author?:string,version?:string,bytes?:number}[]
-  job:null|{id:string,rootId:string,position:number,count:number,bytes:number,update:boolean,stage:'running'|'failed'|'cancelled'|'done',message:string,elapsed:number,control:null|{id:string,canCancel:boolean,cancelling:boolean}}
+  job:null|{id:string,taskKey?:string,rootId:string,position:number,count:number,bytes:number,update:boolean,stage:'running'|'failed'|'cancelled'|'done',message:string,elapsed:number,control:null|{id:string,canCancel:boolean,cancelling:boolean}}
 }
 export interface Room {
   modsM?:string[]
@@ -86,21 +87,24 @@ export interface Device {
   game:boolean
 }
 export const size=(kb:number|null)=>kb!=null&&Number.isFinite(kb)?(kb/1048576).toFixed(1)+' GiB':'—'
-export async function readPanel(signal:AbortSignal){
-  async function get(path:string){
-    const r=await fetch('/app/dstpanel/api/'+path,{credentials:'same-origin',redirect:'manual',cache:'no-store',signal})
-    if(r.status===401||r.status===403||r.type==='opaqueredirect'||(r.ok&&!r.headers.get('content-type')?.includes('application/json')))
-      throw Error('请从飞牛管理员桌面重新打开应用。')
-    if(!r.ok)throw Error('未能连接管理服务，请稍后重试。')
-    return r.json()
-  }
-  const [data,device]=await Promise.all([get('rooms'),get('snapshot')])
-  if(!Array.isArray(data.rooms)||typeof device?.writable!=='boolean')throw Error('面板数据不完整，请检查服务状态。')
-  return {management:data,benchmark:data.benchmark as Benchmark,rooms:data.rooms as Room[],device:device as Device}
+async function get(path:string,signal:AbortSignal){
+  const r=await panelFetch('/app/dstpanel/api/'+path,{credentials:'same-origin',redirect:'manual',cache:'no-store',signal})
+  if(!r.ok||!r.headers.get('content-type')?.includes('application/json'))throw Error('管理服务暂不可用')
+  return r.json()
+}
+export async function readRooms(signal:AbortSignal){
+  const data=await get('rooms',signal)
+  if(!Array.isArray(data?.rooms)||data.error)throw Error('房间数据不完整')
+  return data
+}
+export async function readDevice(signal:AbortSignal):Promise<Device>{
+  const data=await get('snapshot',signal)
+  if(typeof data?.writable!=='boolean')throw Error('设备数据不完整')
+  return data
 }
 export type Operation='start'|'restart'|'stop'|'force'|'history'|'lua-test'
 export async function postRoom(body:string){
-  const response=await fetch('/app/dstpanel/api/rooms',{
+  const response=await panelFetch('/app/dstpanel/api/rooms',{
     method:'POST',credentials:'same-origin',redirect:'manual',cache:'no-store',
     headers:{'X-DST-Action':'rooms','Content-Type':'text/plain;charset=UTF-8'},
     body,signal:AbortSignal.timeout(12000)

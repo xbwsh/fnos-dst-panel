@@ -155,6 +155,9 @@ pub fn refresh(root: &Path, engine: &'static Engine) -> Result<&'static str> {
     {
         return Err("上游版本倒退或同版本摘要变化，已拒绝更新");
     }
+    if dst_protocol::stopping() || !engine.seal() {
+        return Err("已取消检查");
+    }
     io(fs::rename(tmp, engine.dir(root).join(CACHE)))?;
     Ok(if new.newer(root, engine) {
         "发现新版本，安装前请停止全部房间"
@@ -189,7 +192,7 @@ pub fn schedule(root: PathBuf, engine: &'static Engine) {
                     check_retry = Instant::now() + Duration::from_secs(3600);
                 }
             } else if release.newer(&root, engine) {
-                if engine.start(&root, "automatic").is_ok() {
+                if engine.start_job(&root, "automatic", None).is_ok() {
                     retry = Instant::now() + Duration::from_secs(86400)
                 }
             }

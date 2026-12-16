@@ -59,26 +59,44 @@ pub(super) fn tick(root: &Path, blocked: &Blocked) {
         }
     }
 }
-fn prune(base: &Path, keep: usize) -> Result<()> {
-    let mut scheduled = vec![];
+// Select only previously published scheduled records. In particular, the
+// incoming backup always wins, even at equal timestamps or after clock skew.
+pub(super) fn rotation(base: &Path, scheduled: bool) -> Result<Vec<String>> {
+    let mut old = vec![];
+    let mut count = 0;
     for ent in disk(fs::read_dir(base))? {
         let key = disk(ent)?.file_name().to_string_lossy().into_owned();
-        if let Ok(v) = info(base, &key) {
-            if v["kind"] == "scheduled" {
-                scheduled.push((v["at"].as_u64().unwrap_or(0), key))
+        if !valid(&key) {
+            continue;
+        }
+        count += 1;
+        if count > MAX_BACKUPS || (!scheduled && count == MAX_BACKUPS) {
+            return Err(FULL);
+        }
+        if scheduled {
+            if let Ok(v) = info(base, &key) {
+                if v["kind"] == "scheduled" {
+                    old.push((v["at"].as_u64().unwrap_or(0), key));
+                }
             }
         }
     }
-    scheduled.sort_unstable_by(|a, b| b.cmp(a));
-    for (_, key) in scheduled.into_iter().skip(keep) {
-        disk(fs::remove_dir_all(base.join(key)))?
+    if !scheduled {
+        return Ok(vec![]);
     }
-    Ok(())
+    if count == MAX_BACKUPS && old.is_empty() {
+        return Err("已满 500 份且没有可轮换的定时备份，请先下载并清理旧备份");
+    }
+    let keep = load(base)["keep"].as_usize().unwrap_or(7).clamp(1, 50);
+    let remove = (old.len() + 1)
+        .saturating_sub(keep)
+        .max(usize::from(count == MAX_BACKUPS));
+    old.sort_unstable();
+    Ok(old.into_iter().take(remove).map(|(_, key)| key).collect())
 }
-pub(super) fn run(base: &Path, world: &Path) -> Result<()> {
+pub(super) fn run(base: &Path, world: &Path, check: impl FnOnce() -> Result<()>) -> Result<()> {
     let mut cfg = load(base);
-    let result = create_kind(base, world, "scheduled")
-        .and_then(|_| prune(base, cfg["keep"].as_usize().unwrap_or(7).clamp(1, 50)));
+    let result = publish(base, world, "scheduled", check);
     let t = now();
     cfg["last"] = t.into();
     cfg["message"] = result.err().unwrap_or("定时备份完成").into();

@@ -1,7 +1,9 @@
 //! All queue transitions run on the daemon dispatcher. SteamCMD still has a single owner.
 use super::*;
 use json::{object, JsonValue as J};
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::OpenOptionsExt;
+type Plans = BTreeMap<String, dependencies::Plan>;
 const FILE: &str = "workshop-tasks-v1.json";
 const HISTORY: usize = 60;
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,10 +22,13 @@ impl Fault {
 #[derive(Default)]
 struct Queue {
     rows: Vec<J>,
+    // At most one per active task. Never trust previews loaded from disk.
+    plans: Plans,
     fault: Option<Fault>,
 }
 static LIST: Mutex<Queue> = Mutex::new(Queue {
     rows: Vec::new(),
+    plans: BTreeMap::new(),
     fault: None,
 });
 fn now() -> u64 {
@@ -35,7 +40,7 @@ fn now() -> u64 {
 fn active(v: &J) -> bool {
     matches!(
         v["state"].as_str(),
-        Some("queued" | "checking" | "waiting" | "ready" | "running")
+        Some("queued" | "checking" | "waiting" | "ready" | "running" | "blocked")
     )
 }
 fn status(v: &mut J, state: &str, message: &str) {
@@ -43,10 +48,27 @@ fn status(v: &mut J, state: &str, message: &str) {
     v["message"] = message.chars().take(240).collect::<String>().into();
     v["changed"] = now().into();
     if !active(v) {
-        for key in ["ticket", "plan", "dependencies", "direct", "approval"] {
-            v.remove(key);
-        }
+        forget(v)
     }
+}
+fn forget(v: &mut J) {
+    for key in [
+        "ticket",
+        "plan",
+        "dependencies",
+        "direct",
+        "approval",
+        "approved",
+    ] {
+        v.remove(key);
+    }
+}
+fn recheck(v: &mut J, reason: &str) {
+    // Keep the last list and explicit approval solely for comparison.
+    for key in ["ticket", "plan", "approval"] {
+        v.remove(key);
+    }
+    status(v, "queued", reason);
 }
 fn trim(rows: &mut Vec<J>) {
     let mut remaining = rows
@@ -108,9 +130,7 @@ fn read_queue(root: &Path) -> R<Vec<J>> {
         if row["state"] == "running" {
             status(&mut row, "failed", "服务上次中断，请核对模组库后重试")
         } else if active(&row) {
-            for k in ["ticket", "plan", "dependencies", "approval", "direct"] {
-                row.remove(k);
-            }
+            forget(&mut row);
             status(&mut row, "queued", "服务已恢复，将重新检查前置")
         }
         rows.push(row)
@@ -124,6 +144,7 @@ impl Queue {
             self.fault = Some(Fault::Read);
             Fault::Read.message()
         })?;
+        self.plans.clear();
         self.fault = None;
         Ok(())
     }
@@ -140,6 +161,15 @@ impl Queue {
         })?;
         if let Some(next) = candidate {
             self.rows = next;
+        }
+        if !self.plans.is_empty() {
+            let live: BTreeSet<_> = self
+                .rows
+                .iter()
+                .filter_map(|r| r["plan"].as_str())
+                .collect();
+            self.plans
+                .retain(|ticket, _| live.contains(ticket.as_str()));
         }
         self.fault = None;
         Ok(())
@@ -179,11 +209,17 @@ pub fn initialize(root: &Path) {
 pub fn error() -> &'static str {
     LIST.lock().unwrap().fault.map_or("", Fault::message)
 }
-pub fn available() -> R<()> {
-    match LIST.lock().unwrap().fault {
-        Some(fault) => Err(fault.message()),
-        None => Ok(()),
+pub(super) fn before_direct(root: &Path) -> R<()> {
+    let mut queue = LIST.lock().unwrap();
+    if let Some(fault) = queue.fault {
+        return Err(fault.message());
     }
+    // A legacy command must not replace the last job before it is recorded.
+    queue.reconcile(root)?;
+    if queue.rows.iter().any(|row| row["state"] == "running") {
+        return Err("请等待模组下载完成");
+    }
+    Ok(())
 }
 pub fn reserved(id: &str) -> bool {
     LIST.lock()
@@ -192,17 +228,13 @@ pub fn reserved(id: &str) -> bool {
         .iter()
         .any(|r| active(r) && (r["id"] == id || r["dependencies"].members().any(|d| d["id"] == id)))
 }
-pub fn inspect(key: &str) -> R<String> {
-    let rows = LIST.lock().unwrap();
-    if let Some(fault) = rows.fault {
+pub fn inspect(root: &Path, key: &str) -> R<String> {
+    let mut queue = LIST.lock().unwrap();
+    if let Some(fault) = queue.fault {
         return Err(fault.message());
     }
-    let row = rows
-        .rows
-        .iter()
-        .find(|v| v["key"] == key && v["state"] == "waiting")
-        .ok_or("确认已过期，请刷新任务列表")?;
-    Ok(object! {protocol:1,row:row.clone()}.dump())
+    let index = queue.confirmable(root, key, None)?;
+    Ok(object! {protocol:1,row:queue.rows[index].clone()}.dump())
 }
 pub fn snapshot() -> String {
     let rows = LIST.lock().unwrap();
@@ -214,6 +246,7 @@ pub fn snapshot() -> String {
                 copy.remove("ticket");
                 copy.remove("plan");
                 copy.remove("direct");
+                copy.remove("approved");
                 copy.remove("dependencies");
                 copy
             })
@@ -225,7 +258,7 @@ fn settle(rows: &mut [J]) -> bool {
         return false;
     };
     let job = JOB.lock().unwrap();
-    match job.as_ref().filter(|j| v["id"] == j.root_id.as_str()) {
+    match job.as_ref().filter(|j| v["key"] == j.task_key.as_str()) {
         Some(j) if j.stage == "running" => return false,
         Some(j) => status(v, j.stage, j.message),
         None => status(v, "failed", "下载记录已变更，请检查模组库"),
@@ -235,7 +268,54 @@ fn settle(rows: &mut [J]) -> bool {
 fn parse(body: &str) -> R<J> {
     json::parse(body).map_err(|_| "无法读取工坊前置清单")
 }
-fn check(root: &Path, v: &mut J) -> R<bool> {
+fn missing(items: &J) -> BTreeSet<&str> {
+    items
+        .members()
+        .filter(|d| d["installed"] == false)
+        .filter_map(|d| d["id"].as_str())
+        .collect()
+}
+fn proposal(v: &mut J, plan: &J, items: J) {
+    let before = missing(&v["dependencies"]);
+    let after = missing(&items);
+    let approved = v["approved"] == true && before == after;
+    let changed = v["dependencies"].is_array() && before != after;
+    let details = if changed {
+        let added = after
+            .difference(&before)
+            .copied()
+            .take(4)
+            .collect::<Vec<_>>();
+        let removed = before
+            .difference(&after)
+            .copied()
+            .take(4)
+            .collect::<Vec<_>>();
+        let mut msg = String::from("前置清单已变化");
+        if !added.is_empty() {
+            msg.push_str(&format!(" · 新增待下载 {}", added.join("、")));
+        }
+        if !removed.is_empty() {
+            msg.push_str(&format!(" · 不再需要下载 {}", removed.join("、")));
+        }
+        msg
+    } else {
+        "有缺少的前置模组，等待确认".to_owned()
+    };
+    let needs_confirmation = !after.is_empty() && !approved;
+    v.remove("direct");
+    v["plan"] = plan.clone();
+    v["dependencies"] = items;
+    if needs_confirmation {
+        v.remove("approved");
+        v["approval"] = plan.clone();
+        status(v, "waiting", &details);
+    } else {
+        v.remove("approval");
+        status(v, "ready", "等待下载");
+    }
+}
+fn check(root: &Path, v: &mut J, plans: &mut Plans) -> R<bool> {
     let id = v["id"].as_str().ok_or(IO)?.to_owned();
     let mode = v["mode"].as_str().ok_or(IO)?.to_owned();
     if v["state"] == "queued" {
@@ -260,7 +340,10 @@ fn check(root: &Path, v: &mut J) -> R<bool> {
         if let Some(reason) = data["unavailable"].as_str() {
             if mode == "repair" {
                 status(v, "failed", reason)
+            } else if v["direct"] == true && v["approved"].as_str() == Some(reason) {
+                status(v, "ready", "等待下载")
             } else {
+                forget(v);
                 v["direct"] = true.into();
                 v["approval"] = ticket.to_owned().into();
                 status(v, "waiting", reason)
@@ -281,25 +364,26 @@ fn check(root: &Path, v: &mut J) -> R<bool> {
             }
             return Err("模组库已变化，请刷新后重试");
         }
-        v["plan"] = data["plan"].clone();
-        if data["items"].members().any(|d| d["installed"] == false) {
-            v["approval"] = data["plan"].clone();
-            v["dependencies"] = data["items"].clone();
-            status(v, "waiting", "有缺少的前置模组，等待确认");
-            return Ok(true);
+        let plan = data["plan"].as_str().ok_or(IO)?;
+        match dependencies::claim(plan) {
+            Ok(preview) => {
+                plans.insert(plan.to_owned(), preview);
+                proposal(v, &data["plan"], data["items"].clone());
+            }
+            Err(_) => recheck(v, "前置清单已过期，重新检查"),
         }
-        status(v, "ready", "等待下载");
         return Ok(true);
     }
     Ok(false)
 }
-fn launch(root: &Path, v: &mut J) -> R<()> {
+fn launch(root: &Path, v: &mut J, plans: &mut Plans, guard: File) -> R<()> {
     let id = v["id"].as_str().ok_or(IO)?.to_owned();
     let update = v["mode"] == "update";
     let mut plan = if v["direct"] == true {
         vec![Item {
             id: id.clone(),
             name: String::new(),
+            manifest: String::new(),
             installed: update,
             requires: if update {
                 requirements(root, &id)
@@ -308,13 +392,10 @@ fn launch(root: &Path, v: &mut J) -> R<()> {
             },
         }]
     } else {
-        match dependencies::take(v["plan"].as_str().ok_or(IO)?) {
-            Ok(p) => p,
-            Err(_) => {
-                for k in ["ticket", "plan", "dependencies", "approval"] {
-                    v.remove(k);
-                }
-                status(v, "queued", "前置清单已过期，重新检查");
+        match plans.remove(v["plan"].as_str().ok_or(IO)?) {
+            Some(p) if p.fresh() => p.into_items(),
+            _ => {
+                recheck(v, "前置清单已过期，重新检查");
                 return Ok(());
             }
         }
@@ -326,13 +407,40 @@ fn launch(root: &Path, v: &mut J) -> R<()> {
         }
     }
     let needs_download = update || plan.iter().any(|p| !p.installed);
-    start_plan(root, plan, update)?;
+    start_locked(root, plan, update, v["key"].as_str().ok_or(IO)?, guard)?;
     if !needs_download {
-        status(v, "done", "前置检查完成，无缺失文件")
+        status(
+            v,
+            "done",
+            "工坊前置文件已齐全，仅当主模组版本匹配时同步本地依赖",
+        )
     }
     Ok(())
 }
 impl Queue {
+    fn confirmable(&mut self, root: &Path, key: &str, token: Option<&str>) -> R<usize> {
+        let index = self
+            .rows
+            .iter()
+            .position(|v| {
+                v["key"] == key
+                    && v["state"] == "waiting"
+                    && token.is_none_or(|id| v["approval"] == id)
+            })
+            .ok_or("确认已过期，请刷新任务列表")?;
+        let row = &mut self.rows[index];
+        if row["direct"] != true
+            && !row["plan"]
+                .as_str()
+                .and_then(|ticket| self.plans.get(ticket))
+                .is_some_and(|p| p.fresh())
+        {
+            recheck(row, "前置清单已过期，重新检查");
+            self.persist(root, None)?;
+            return Err("前置清单已过期，已重新排队检查，请稍后查看任务中心");
+        }
+        Ok(index)
+    }
     fn reconcile(&mut self, root: &Path) -> R<()> {
         self.retry(root)?;
         if settle(&mut self.rows) {
@@ -341,14 +449,14 @@ impl Queue {
         }
         Ok(())
     }
-    fn dispatch(&mut self, root: &Path, index: usize) -> R<()> {
+    fn dispatch(&mut self, root: &Path, index: usize, guard: File) -> R<()> {
         // Record an in-flight intent before consuming a plan or launching
         // SteamCMD. An interrupted intent requires manual reconciliation.
         let mut next = self.rows.clone();
         status(&mut next[index], "running", "正在下载");
         self.persist(root, Some(next))?;
         let row = &mut self.rows[index];
-        if let Err(reason) = launch(root, row) {
+        if let Err(reason) = launch(root, row, &mut self.plans, guard) {
             status(row, "failed", reason);
         }
         if row["state"] != "running" {
@@ -363,21 +471,77 @@ impl Queue {
         {
             return Ok(());
         }
-        let Some(index) = self
+        // Finish a pending catalog query before its result expires. Never
+        // hold steam.lock across a network request or a user confirmation.
+        let Some(mut index) = self
             .rows
             .iter()
-            .position(|v| matches!(v["state"].as_str(), Some("queued" | "ready" | "checking")))
+            .position(|v| v["state"] == "checking")
+            .or_else(|| {
+                self.rows.iter().position(|v| {
+                    matches!(v["state"].as_str(), Some("queued" | "ready" | "blocked"))
+                })
+            })
         else {
             return Ok(());
         };
+        if self.rows[index]["mode"] == "update" && self.rows[index]["state"] != "checking" {
+            match steam_guard(root, true) {
+                Ok(Some(guard)) if self.rows[index]["state"] == "ready" => {
+                    return self.dispatch(root, index, guard)
+                }
+                Ok(Some(_)) if self.rows[index]["state"] == "blocked" => {
+                    recheck(&mut self.rows[index], "已解除占用，重新检查前置");
+                    return self.persist(root, None);
+                }
+                Ok(Some(_)) => (),
+                Ok(None) => {
+                    let mut changed = false;
+                    for v in &mut self.rows {
+                        if v["mode"] == "update"
+                            && matches!(v["state"].as_str(), Some("queued" | "ready"))
+                        {
+                            status(
+                                v,
+                                "blocked",
+                                "等待所有房间停止或维护结束，随后将重新检查前置",
+                            );
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        self.persist(root, None)?;
+                    }
+                    // New installs only require a shared lock. Do not starve
+                    // them when a different task must wait for rooms to stop.
+                    let Some(other) = self.rows.iter().position(|v| {
+                        v["mode"] != "update"
+                            && matches!(v["state"].as_str(), Some("queued" | "ready"))
+                    }) else {
+                        return Ok(());
+                    };
+                    index = other;
+                }
+                Err(e) => {
+                    status(&mut self.rows[index], "failed", e);
+                    trim(&mut self.rows);
+                    return self.persist(root, None);
+                }
+            }
+        }
         let v = &mut self.rows[index];
         if v["state"] == "ready" {
-            return self.dispatch(root, index);
-        }
-        match check(root, v) {
-            Ok(false) => return Ok(()),
-            Ok(true) => {}
-            Err(e) => status(v, "failed", e),
+            match steam_guard(root, false) {
+                Ok(Some(guard)) => return self.dispatch(root, index, guard),
+                Ok(None) => return Ok(()),
+                Err(e) => status(v, "failed", e),
+            }
+        } else {
+            match check(root, v, &mut self.plans) {
+                Ok(false) => return Ok(()),
+                Ok(true) => {}
+                Err(e) => status(v, "failed", e),
+            }
         }
         trim(&mut self.rows);
         self.persist(root, None)
@@ -446,7 +610,7 @@ pub fn action(root: &Path, body: &str) -> R<()> {
             let job = JOB.lock().unwrap();
             if !job
                 .as_ref()
-                .is_some_and(|j| j.stage == "running" && row["id"] == j.root_id.as_str())
+                .is_some_and(|j| j.stage == "running" && row["key"] == j.task_key.as_str())
             {
                 return Err("下载已结束，请刷新任务列表");
             }
@@ -474,10 +638,13 @@ pub fn action(root: &Path, body: &str) -> R<()> {
             status(v, "cancelled", "已从队列取消");
         }
         ["approve", key, token] => {
-            let v = next
-                .iter_mut()
-                .find(|v| v["key"] == *key && v["state"] == "waiting" && v["approval"] == *token)
-                .ok_or("确认已过期，请刷新任务列表")?;
+            let v = &mut next[queue.confirmable(root, key, Some(token))?];
+            v["approved"] = if v["direct"] == true {
+                v["message"].clone()
+            } else {
+                true.into()
+            };
+            v.remove("approval");
             status(v, "ready", "已确认，等待执行");
         }
         ["retry", key] => {
@@ -496,7 +663,62 @@ pub fn action(root: &Path, body: &str) -> R<()> {
         _ => return Err("未知任务操作"),
     }
     trim(&mut next);
-    queue.persist(root, Some(next))
+    queue.persist(root, Some(next))?;
+    if body == "clear" {
+        let mut job = JOB.lock().unwrap();
+        if job.as_ref().is_some_and(|j| {
+            j.stage != "running" && !queue.rows.iter().any(|v| v["key"] == j.task_key.as_str())
+        }) {
+            *job = None;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn pending_plans_survive_capacity_and_revalidate_before_approval() {
+    let root = std::env::temp_dir().join(format!("preview-{}-{}", now(), std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let mut q = Queue::default();
+    let old = json::array![{id:"41",name:"previous",installed:false}];
+    for n in 1..=25 {
+        let ticket = n.to_string();
+        let mut row = object! {key:ticket.clone(),id:ticket.clone(),mode:"add"};
+        proposal(&mut row, &ticket.clone().into(), old.clone());
+        q.rows.push(row);
+        q.plans.insert(ticket, dependencies::Plan::fixture(0));
+    }
+    q.persist(&root, None).unwrap();
+    for n in 1..=25 {
+        let token = n.to_string();
+        assert_eq!(q.confirmable(&root, &token, Some(&token)), Ok(n - 1));
+    }
+    // Both opening a dialog and submitting one that sat open must recheck.
+    for (index, token) in [(0, None), (1, Some("2"))] {
+        let ticket = (index + 1).to_string();
+        q.plans
+            .insert(ticket.clone(), dependencies::Plan::fixture(301));
+        assert!(q.confirmable(&root, &ticket, token).is_err());
+        assert_eq!(q.rows[index]["state"], "queued");
+        assert!(q.rows[index]["approval"].is_null());
+        assert!(!q.plans.contains_key(&ticket));
+    }
+    let changed = json::array![{id:"42",name:"updated",installed:false}];
+    proposal(&mut q.rows[0], &"26".into(), changed.clone());
+    assert_eq!(q.rows[0]["state"], "waiting");
+    assert!(q.rows[0]["message"].to_string().contains("新增待下载 42"));
+    assert!(q.rows[0]["message"].to_string().contains("不再需要下载 41"));
+    assert!(q.confirmable(&root, "1", Some("1")).is_err());
+    // A previously approved task can outlive its preview in a long queue.
+    // Reuse approval only for exactly the same set of downloads.
+    q.rows[1]["approved"] = true.into();
+    proposal(&mut q.rows[1], &"27".into(), old);
+    assert_eq!(q.rows[1]["state"], "ready");
+    recheck(&mut q.rows[1], "test");
+    proposal(&mut q.rows[1], &"28".into(), changed);
+    assert_eq!(q.rows[1]["state"], "waiting");
+    assert_eq!(q.rows[1]["approval"], "28");
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -690,15 +912,40 @@ echo "Success. Downloaded item $7 to mock"
     submit(&format!("retry\n{}", rows[1]["key"]));
     submit("clear");
     assert_eq!(read_queue(&root).unwrap().len(), 1);
-    let key = LIST.lock().unwrap().rows[0]["key"].to_string();
-    submit(&format!("cancel\n{key}"));
+    until(1);
+    let retry = LIST.lock().unwrap().rows[0].clone();
+    submit(&format!("approve\n{}\n{}", retry["key"], retry["approval"]));
+    until(1);
+    let failed = parse(&super::info(&root)).unwrap();
+    assert_eq!(failed["job"]["stage"], "failed");
+    assert_eq!(failed["job"]["taskKey"], retry["key"]);
     submit("clear");
+    let cleared = parse(&super::info(&root)).unwrap();
+    assert!(cleared["job"].is_null() && cleared["tasks"].is_empty());
     submit("submit\nupdate\n123,777");
     until(2);
     let rows = LIST.lock().unwrap().rows.clone();
     for row in &rows {
         submit(&format!("approve\n{}\n{}", row["key"], row["approval"]))
     }
+    // A room starts between submission and launch. Hold its real lock
+    // through more than one pump, then let both updates continue.
+    let room_guard = steam_guard(&root, false).unwrap().unwrap();
+    pump(&root);
+    pump(&root);
+    assert!(LIST
+        .lock()
+        .unwrap()
+        .rows
+        .iter()
+        .all(|r| r["state"] == "blocked"));
+    assert_eq!(
+        fs::read_to_string(client.join("ids")).unwrap(),
+        "123\n666\n777\n666\n"
+    );
+    drop(room_guard);
+    pump(&root);
+    assert_eq!(LIST.lock().unwrap().rows[0]["state"], "queued");
     until(2);
     assert!(
         read_queue(&root)
@@ -710,7 +957,7 @@ echo "Success. Downloaded item $7 to mock"
     );
     assert_eq!(
         fs::read_to_string(client.join("ids")).unwrap(),
-        "123\n666\n777\n123\n777\n"
+        "123\n666\n777\n666\n123\n777\n"
     );
     fs::remove_dir_all(root).unwrap()
 }

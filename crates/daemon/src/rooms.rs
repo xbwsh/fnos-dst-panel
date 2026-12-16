@@ -786,7 +786,7 @@ fn handle(root: &Path, body: Option<&str>) -> ActionResult<String> {
         }
         if let Some(op) = input.strip_prefix("tasks\n") {
             if let Some(key) = op.strip_prefix("inspect\n") {
-                return Ok(crate::steam::workshop::queue::inspect(key)?);
+                return Ok(crate::steam::workshop::queue::inspect(base, key)?);
             }
             crate::steam::workshop::queue::action(base, op)?;
         } else if let Some(op) = input.strip_prefix("workshop\n") {

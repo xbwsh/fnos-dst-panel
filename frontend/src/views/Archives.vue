@@ -5,8 +5,9 @@ import {Archive,Download,HardDrive,ShieldCheck,Upload,ArrowRightLeft,History,Cal
 import {usePanel} from '../stores/panel'
 import {controlsKey} from '../management/context'
 import {postRoom} from '../api'
+import {panelFetch} from '../gateway'
 
-interface Backup {id:string; at:number; bytes:number; auto:boolean; kind?:string; master:boolean; caves:boolean; broken?:boolean}
+interface Backup {id:string; at:number; bytes:number; auto:boolean; kind?:string; master:boolean; caves:boolean; broken?:boolean; importIssue?:string}
 interface Plan {hours:number;keep:number;next:number;last?:number;message?:string}
 const panel=usePanel(),controls=inject(controlsKey)!
 const selected=ref<number>()
@@ -87,7 +88,7 @@ async function upload(){
   if(!f.size||f.size>512*1024*1024){error.value='请选择非空且不超过 512 MiB 的压缩包';return}
   uploading.value=true;error.value='';clearTimeout(timer)
   try{
-    const response=await fetch('/app/dstpanel/api/archive/upload',{method:'POST',headers:{'X-DST-Action':'rooms','Content-Type':'application/octet-stream'},body:f,redirect:'error',signal:AbortSignal.timeout(610000)})
+    const response=await panelFetch('/app/dstpanel/api/archive/upload',{method:'POST',headers:{'X-DST-Action':'rooms','Content-Type':'application/octet-stream'},body:f,redirect:'manual',signal:AbortSignal.timeout(610000)})
     if(!response.headers.get('content-type')?.includes('application/json'))throw Error('上传失败，请检查登录状态和网关上传大小限制')
     const data=await response.json()
     if(!response.ok||!data.key)throw Error(data.error||'上传失败')
@@ -136,6 +137,7 @@ async function rewind(){
         </div>
       </div>
       <p>{{active?'可备份已写入磁盘的进度。恢复备份需先正常停服。':'备份包含地面和洞穴已有进度，包括已停用的洞穴。'}} 不含房间配置、服务器令牌和模组文件。</p>
+      <p v-if="items.length>=500" class="warn">已达到 500 份上限。手动备份、导入、迁移和保护备份需要空位，请先下载并清理旧备份。定时任务只能轮换已有的定时备份。</p>
       <p v-if="error" role="alert" class="warn">{{error}}</p>
       <p v-else-if="uploading||task||message" role="status">{{uploading?'正在上传，请保持页面打开…':task?'正在'+task+'，可离开此页面。':message}}</p>
     </article>
@@ -152,8 +154,14 @@ async function rewind(){
           <div class="identity"><strong>{{when(b)}}</strong><span v-if="!b.broken" class="badge">{{kinds[b.kind||'']||(b.auto?'恢复前保护':'手动备份')}}</span></div>
           <small v-if="!b.broken"><span>{{worlds(b)}}</span> · {{format(b.bytes)}}</small>
           <small v-else>无法读取备份信息，已禁用恢复。</small>
+          <template v-if="!b.broken">
+            <small v-if="b.importIssue" class="warn">仅打包 · 无法重新导入 · {{b.importIssue}}</small>
+            <small v-else-if="b.importIssue===''">可重新导入</small>
+            <small v-else class="warn">旧版备份 · 尚未检查导入兼容性</small>
+          </template>
         </div>
         <div class="actions">
+          <NButton v-if="!b.broken&&b.importIssue==null" size="small" :disabled="blocked" @click="load('check',b.id)">检查导入</NButton>
           <a :href="'/app/dstpanel/backup/'+room.id+'/'+b.id" download><Download :size="16"/>下载</a>
           <NButton size="small" :disabled="active||blocked||b.broken" @click="askBackup(b,'restore')">恢复</NButton>
           <NButton size="small" type="error" secondary :disabled="blocked" @click="askBackup(b,'delete')">删除</NButton>

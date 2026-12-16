@@ -1,4 +1,5 @@
 import {fetchCatalog} from './catalog'
+import {panelFetch} from '../gateway'
 
 export function bindControls(root,catalogText,showEditor,refresh,requestConfirm,readRoomPassword){
 const el=id=>root.getElementById(id),put=(id,v)=>el(id).textContent=v
@@ -178,7 +179,11 @@ function bindEngine(key,title){
   el(key+'Link').href=star?'https://github.com/f1sherb0y/StarveJIT/releases/download/v'+engine.version+'/StarveJIT-v'+engine.version+'-linux-x64-dst-server.tar.gz':'https://github.com/fesily/DontStarveLuaJIT2/releases/download/v'+engine.version+'/linux_Mod.zip'
   for(const id of [key+'Refresh',key+'Install',key+'Import',key+'Check',key+'Remove'])el(id).disabled=locked
   el(key+'Check').hidden=el(key+'Remove').hidden=!engine.installed
-  el(key+'Cancel').hidden=engine.checking||(!engine.busy&&!upload)
+  const cancel=el(key+'Cancel'),control=engine.control
+  cancel.hidden=!upload&&(engine.checking||!engine.busy||!control?.id)
+  cancel.disabled=!upload&&(pending||!control?.canCancel)
+  cancel.textContent=upload?'取消上传':control?.cancelling?'正在取消…':control?.canCancel?'取消任务':'正在收尾…'
+  cancel.onclick=upload?()=>upload?.abort():()=>{if(!cancel.disabled&&control?.canCancel)return engineAction('cancel\n'+control.id)}
   el(key+'Progress').hidden=!engine.busy||!engine.bytes
   el(key+'Progress').value=engine.bytes||0
   showUpdates()
@@ -192,10 +197,12 @@ function bindEngine(key,title){
   const reinstall=op==='reinstall'
   if(reinstall)op='install'
   if(op==='install'||op==='import'){
-    const version=data.version
+    const {version,sha256}=data
+    if(!version||!/^[0-9a-f]{64}$/.test(sha256))return put(key+'Msg','缺少引擎校验信息，请刷新页面。')
     const action=reinstall?'重新安装':op==='import'?'导入并安装':el(key+'Install').textContent
     if(!await requestConfirm(action+' '+title,'将安装 '+title+' v'+version+'，所有房间共用此版本。该组件会在专服进程中运行，请确认你信任此来源。',action))return
-    if(version!==data.version)return put(key+'Msg','安装版本已变更，请重新确认。')
+    if(version!==data.version||sha256!==data.sha256)return put(key+'Msg','引擎版本或校验信息已变化，请重新确认安装。')
+    op+='\n'+version+'\n'+sha256
   }
   pending=true
   ++roomSeq
@@ -206,8 +213,11 @@ function bindEngine(key,title){
   try{
     if(file){
       if(file.size!==data.size)throw Error('包大小不符，请下载上方链接对应版本')
-      const res=await fetch('/app/dstpanel/api/steam/import',{method:'POST',redirect:'manual',credentials:'same-origin',headers:{'X-DST-Action':'steamcmd','X-DST-Slot':star?'starvejit.tar.gz':'linux_Mod.zip'},body:file,signal:upload.signal})
+      const res=await panelFetch('/app/dstpanel/api/steam/import',{method:'POST',redirect:'manual',credentials:'same-origin',headers:{'X-DST-Action':'steamcmd','X-DST-Slot':star?'starvejit.tar.gz':'linux_Mod.zip'},body:file,signal:upload.signal})
+      upload.signal.throwIfAborted()
       if(!res.ok)throw Error('上传失败，请检查房间状态和网关上传限制')
+      upload=null
+      drawEngine(data)
     }
     result=await roomsApi('engine\n'+(star?'starvejit\n':'')+op)
   }catch(e){put(key+'Msg',e.name==='AbortError'?'已取消上传':e.message)}
@@ -223,7 +233,7 @@ function bindEngine(key,title){
   if(enabled&&!await requestConfirm('开启 '+title+' 自动更新','每天检查一次 '+title+' 正式版。所有房间停服且没有维护任务时，将自动下载并安装第三方原生组件。请确认你信任该项目。','开启自动更新'))return
   return engineAction(enabled?'auto-on':'auto-off')
  }
- for(const op of ['Install','Check','Remove','Cancel'])el(key+op).onclick=()=>upload?upload.abort():engineAction(op.toLowerCase())
+ for(const op of ['Install','Check','Remove'])el(key+op).onclick=()=>engineAction(op.toLowerCase())
  el(key+'Import').onclick=()=>el(key+'File').click()
  el(key+'File').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)engineAction('import',f)}
  return {draw:drawEngine,action:engineAction,get data(){return data},get pending(){return pending}}
@@ -290,7 +300,7 @@ function sync({rooms:list,globalRev:rev,engine,starEngine,nextPort:port,workshop
 async function roomsApi(body,logs=false){
  const opts={credentials:'same-origin',redirect:'manual',cache:'no-store'}
  if(body!==undefined)Object.assign(opts,{method:'POST',headers:{'X-DST-Action':'rooms','Content-Type':'text/plain;charset=UTF-8'},body})
- const resp=await fetch('/app/dstpanel/api/rooms',opts)
+ const resp=await panelFetch('/app/dstpanel/api/rooms',opts)
  if(!resp.headers.get('content-type')?.includes('application/json'))throw Error('请重新登录飞牛管理员账号')
  const d=await resp.json()
  if(!resp.ok||d.error||!Array.isArray(logs==='schema'?d.fields:logs==='players'?d.roster:logs?d.logs:d.rooms))throw Error(d.error||'房间服务暂不可用')
@@ -398,6 +408,7 @@ function missingMods(){
  const byId=new Map(modLibrary.map(m=>[m.id,m]))
  const missing=[]
  for(const side of ['M','C']){
+   if(side==='C'&&!el('caves').checked)continue
    const selected=modSelection[side],all=new Set(selected)
    for(const id of all)for(const dep of byId.get(id)?.requires||[])all.add(dep)
    for(const id of all)if(!selected.has(id)){
@@ -414,7 +425,10 @@ function showMissingMods(){
  el('includeMods').hidden=!missing.some(m=>m.ready)
 }
 el('includeMods').onclick=()=>{
- for(const m of missingMods())if(m.ready)modSelection[m.side].add(m.id)
+ for(const m of missingMods())if(m.ready){
+   modSelection[m.side].add(m.id)
+   if(el('modSync').checked&&m.side==='M')modSelection.C.add(m.id)
+ }
  drawMods()
 }
 function modsPrefix(){
@@ -997,7 +1011,7 @@ async function loadSteam(action='',taskId='',checkMissing=false){
  el('gameInstall').disabled=el('repair').disabled=el('install').disabled=el('verify').disabled=true
  try{
    const call=async(suffix='',opts={})=>{
-     const r=await fetch('/app/dstpanel/api/'+(suffix.startsWith('game/')||suffix==='task/cancel'?suffix:'steam'+suffix),{credentials:'same-origin',cache:'no-store',redirect:'manual',...opts})
+     const r=await panelFetch('/app/dstpanel/api/'+(suffix.startsWith('game/')||suffix==='task/cancel'?suffix:'steam'+suffix),{credentials:'same-origin',cache:'no-store',redirect:'manual',...opts})
      if(r.status===401||r.status===403||r.type==='opaqueredirect'||!r.headers.get('content-type')?.includes('application/json'))throw Error('请用飞牛管理员账号重新打开应用。')
      const data=await r.json()
      if(!r.ok)throw Error(data.error||'守护进程暂不可用。')

@@ -8,6 +8,7 @@ const ACF: &str = "steamapps/workshop/appworkshop_322330.acf";
 const INVALID: &str = "未取得有效的 UGC 模组，请核对 ID、可见性及下载权限";
 static JOB: Mutex<Option<Job>> = Mutex::new(None);
 struct Job {
+    task_key: String,
     id: String,
     root_id: String,
     position: usize,
@@ -231,6 +232,31 @@ fn save_requirements(dir: &Path, ids: &[String]) -> R<()> {
         .map_err(|_| IO)?;
     fs::rename(temp, dir.join("requires")).map_err(|_| IO)
 }
+fn installed_manifest(item: &Path, id: &str) -> String {
+    let acf = manifest(item)
+        .ok()
+        .and_then(|t| section(&t, "WorkshopItemsInstalled", id))
+        .unwrap_or_default();
+    let mut parts = acf.split_whitespace();
+    parts
+        .find(|k| *k == "\"manifest\"")
+        .and_then(|_| parts.next())
+        .map(|v| v.trim_matches('"'))
+        .filter(|v| digits_only(v))
+        .unwrap_or("")
+        .to_owned()
+}
+// Repair only the requested item, after its dependencies have been processed.
+// Remote details for a different or unknown version cannot describe the
+// installed files. Never update skipped dependencies as a side effect.
+fn repair_requirements(dir: &Path, item: &Item) -> R<bool> {
+    let local = dir.join(&item.id);
+    if item.manifest.is_empty() || installed_manifest(&local, &item.id) != item.manifest {
+        return Ok(false);
+    }
+    save_requirements(&local, &item.requires)?;
+    Ok(true)
+}
 pub fn info(root: &Path) -> String {
     let entries = items(root)
         .into_iter()
@@ -238,17 +264,7 @@ pub fn info(root: &Path) -> String {
             let item = library(root).join(&id);
             let m = meta(&item);
             let result = ensure_server(root, &id);
-            let acf = manifest(&item)
-                .ok()
-                .and_then(|t| section(&t, "WorkshopItemsInstalled", &id))
-                .unwrap_or_default();
-            let mut parts = acf.split_whitespace();
-            let version = parts
-                .find(|k| *k == "\"manifest\"")
-                .and_then(|_| parts.next())
-                .map(|v| v.trim_matches('"'))
-                .filter(|v| digits_only(v))
-                .unwrap_or("");
+            let version = installed_manifest(&item, &id);
             format!(
                 r#"{{"id":"{id}","manifest":"{version}","requires":{},"client":{},"ready":{}{m}}}"#,
                 json::JsonValue::from(requirements(root, &id)).dump(),
@@ -268,8 +284,8 @@ pub fn info(root: &Path) -> String {
                 "null".into()
             };
             format!(
-                r#"{{"id":"{}","rootId":"{}","position":{},"count":{},"stage":"{}","elapsed":{},"bytes":{},"update":{},"message":{},"control":{control}}}"#,
-                j.id,j.root_id,j.position,j.count,
+                r#"{{"id":"{}","rootId":"{}","taskKey":{},"position":{},"count":{},"stage":"{}","elapsed":{},"bytes":{},"update":{},"message":{},"control":{control}}}"#,
+                j.id,j.root_id,quote(&j.task_key),j.position,j.count,
                 j.stage,
                 j.started.elapsed().as_secs(),
                 j.bytes,j.update,quote(j.message)
@@ -285,7 +301,7 @@ pub fn info(root: &Path) -> String {
     )
 }
 pub fn remove(root: &Path, id: &str) -> R<()> {
-    queue::available()?;
+    queue::before_direct(root)?;
     if queue::reserved(id) {
         return Err("请先在任务中心取消该模组的任务");
     }
@@ -344,7 +360,7 @@ fn publish(stage: &Path, target: &Path, update: bool) -> io::Result<()> {
 }
 use super::catalog::dependencies::{self, Item};
 pub fn start(root: &Path, id: &str, update: bool) -> R<()> {
-    queue::available()?;
+    queue::before_direct(root)?;
     if !valid(id) {
         return Err("无效模组编号");
     }
@@ -358,6 +374,7 @@ pub fn start(root: &Path, id: &str, update: bool) -> R<()> {
         vec![Item {
             id: id.to_owned(),
             name: String::new(),
+            manifest: String::new(),
             installed: update,
             requires,
         }],
@@ -365,30 +382,41 @@ pub fn start(root: &Path, id: &str, update: bool) -> R<()> {
     )
 }
 pub fn bundle(root: &Path, ticket: &str, update: bool) -> R<()> {
-    queue::available()?;
+    queue::before_direct(root)?;
     start_plan(root, dependencies::take(ticket)?, update)
 }
-fn start_plan(root: &Path, plan: Vec<Item>, update: bool) -> R<()> {
-    let id = plan.last().ok_or(INVALID)?.id.as_str();
-    if !valid(id) {
-        return Err("请输入正确的创意工坊模组 ID");
-    }
-    if update && ensure_server(root, id) == Err(CLIENT_ONLY) {
-        return Err(CLIENT_ONLY);
-    }
+fn steam_guard(root: &Path, update: bool) -> R<Option<File>> {
     let guard = File::options()
         .create(true)
         .append(true)
         .open(root.join("steam.lock"))
         .map_err(|_| IO)?;
-    if update {
-        guard
-            .try_lock()
-            .map_err(|_| "更新模组前请停止所有房间并等待维护结束")?
+    match if update {
+        guard.try_lock()
     } else {
-        guard
-            .try_lock_shared()
-            .map_err(|_| "SteamCMD 正在维护，请稍后再试")?
+        guard.try_lock_shared()
+    } {
+        Ok(()) => Ok(Some(guard)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(_)) => Err(IO),
+    }
+}
+fn start_plan(root: &Path, plan: Vec<Item>, update: bool) -> R<()> {
+    let guard = steam_guard(root, update)?.ok_or(if update {
+        "更新模组前请停止所有房间并等待维护结束"
+    } else {
+        "SteamCMD 正在维护，请稍后再试"
+    })?;
+    start_locked(root, plan, update, "", guard)
+}
+fn start_locked(root: &Path, plan: Vec<Item>, update: bool, key: &str, guard: File) -> R<()> {
+    let main = plan.last().ok_or(INVALID)?;
+    let id = main.id.as_str();
+    if !valid(id) {
+        return Err("请输入正确的创意工坊模组 ID");
+    }
+    if update && ensure_server(root, id) == Err(CLIENT_ONLY) {
+        return Err(CLIENT_ONLY);
     }
     if stopping() || task::info() != "null" {
         return Err("请等待当前下载或维护任务结束");
@@ -416,14 +444,11 @@ fn start_plan(root: &Path, plan: Vec<Item>, update: bool) -> R<()> {
     if items(root).len() + plan.iter().filter(|v| !v.installed).count() > 256 {
         return Err("模组库空间不足，最多可安装 256 项");
     }
-    // Refresh metadata of already installed dependencies without downloading them again.
-    for item in plan
-        .iter()
-        .filter(|v| v.installed && !(update && v.id == id))
-    {
-        save_requirements(&dir.join(&item.id), &item.requires)?;
-    }
+    let repair = (!update && main.installed).then(|| main.clone());
     if queue.is_empty() {
+        if let Some(item) = repair {
+            repair_requirements(&dir, &item)?;
+        }
         return Ok(());
     }
     let id = id.to_owned();
@@ -431,6 +456,7 @@ fn start_plan(root: &Path, plan: Vec<Item>, update: bool) -> R<()> {
     let data_root = root.to_path_buf();
     task::begin("workshop");
     *JOB.lock().unwrap() = Some(Job {
+        task_key: key.to_owned(),
         id: queue[0].id.clone(),
         root_id: id.clone(),
         position: 1,
@@ -451,6 +477,15 @@ fn start_plan(root: &Path, plan: Vec<Item>, update: bool) -> R<()> {
                 ("cancelled", "下载已取消，已完成的前置模组已保留")
             } else if let Err(e) = result {
                 ("failed", e)
+            } else if let Some(item) = repair {
+                match repair_requirements(&dir, &item) {
+                    Ok(true) => ("done", "已补齐前置模组"),
+                    Ok(false) => (
+                        "done",
+                        "已下载工坊前置，主模组版本不一致或未知，已保留本地依赖记录",
+                    ),
+                    Err(e) => ("failed", e),
+                }
             } else if update {
                 ("done", "模组已更新，下次开服生效")
             } else {
@@ -494,6 +529,9 @@ fn download_plan(client: &Path, dir: &Path, stage: &Path, queue: &[Item], update
             j.message = "正在连接 Steam 创意工坊";
         }
         download(client, dir, stage, &item.id)?;
+        if !item.manifest.is_empty() && installed_manifest(stage, &item.id) != item.manifest {
+            return Err("下载版本与已检查的工坊版本不同，请重新检查前置");
+        }
         save_requirements(stage, &item.requires)?;
         let last = index + 1 == queue.len();
         if stopping() || last && !task::seal() {
@@ -755,6 +793,7 @@ echo "Success. Downloaded item $7 to mock"
     let item = |id: &str, dep: &str| Item {
         id: id.into(),
         name: String::new(),
+        manifest: String::new(),
         requires: if dep.is_empty() {
             vec![]
         } else {
@@ -776,5 +815,41 @@ echo "Success. Downloaded item $7 to mock"
         "123\n456\n666\n"
     );
     assert!(!dir.join("999").exists());
+    // A new version of 456 requires 888 instead of 123. A failed or
+    // cancelled download of another item must not change local 456.
+    let client = root.join(LIVE);
+    fs::create_dir_all(client.join("linux32")).unwrap();
+    fs::copy(&script, client.join("steamcmd.sh")).unwrap();
+    fs::copy(&script, client.join("linux32/steamcmd")).unwrap();
+    let mut remote = item("456", "888");
+    remote.installed = true;
+    remote.manifest = "124".into();
+    for cancel in [false, true] {
+        if cancel {
+            fs::write(client.join("steamcmd.sh"), "#!/bin/sh\nsleep 10\n").unwrap();
+        }
+        start_plan(&root, vec![remote.clone(), item("666", "456")], false).unwrap();
+        if cancel {
+            let control = json::parse(&task::info()).unwrap();
+            assert!(task::cancel(control["id"].as_str().unwrap()).contains("\"accepted\":true"));
+        }
+        for _ in 0..200 {
+            if task::info() == "null" {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(task::info(), "null");
+        assert_eq!(
+            JOB.lock().unwrap().as_ref().unwrap().stage,
+            if cancel { "cancelled" } else { "failed" }
+        );
+        assert_eq!(requirements(&root, "456"), vec!["123"]);
+    }
+    assert!(!repair_requirements(&dir, &remote).unwrap());
+    assert_eq!(requirements(&root, "456"), vec!["123"]);
+    remote.manifest = "123".into();
+    assert!(repair_requirements(&dir, &remote).unwrap());
+    assert_eq!(requirements(&root, "456"), vec!["888"]);
     fs::remove_dir_all(root).unwrap();
 }

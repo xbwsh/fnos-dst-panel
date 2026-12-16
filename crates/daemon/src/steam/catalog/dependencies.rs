@@ -9,11 +9,12 @@ const MAX_DEPTH: usize = 10;
 pub(crate) struct Item {
     pub id: String,
     pub name: String,
+    pub manifest: String,
     pub requires: Vec<String>,
     pub installed: bool,
 }
 
-struct Plan {
+pub(crate) struct Plan {
     ticket: u64,
     generation: u64,
     created: Instant,
@@ -21,17 +22,37 @@ struct Plan {
 }
 static PLANS: Mutex<VecDeque<Plan>> = Mutex::new(VecDeque::new());
 
-pub(crate) fn take(ticket: &str) -> R<Vec<Item>> {
+impl Plan {
+    pub(crate) fn fresh(&self) -> bool {
+        self.generation == GENERATION.load(Ordering::SeqCst)
+            && self.created.elapsed() < Duration::from_secs(300)
+    }
+    pub(crate) fn into_items(self) -> Vec<Item> {
+        self.items
+    }
+    #[cfg(test)]
+    pub(crate) fn fixture(age: u64) -> Self {
+        Self {
+            ticket: 0,
+            generation: GENERATION.load(Ordering::SeqCst),
+            created: Instant::now() - Duration::from_secs(age),
+            items: vec![],
+        }
+    }
+}
+
+// Claim a preview when its query completes. Pending confirmations then own
+// their plans independently of the short-lived public preview cache.
+pub(crate) fn claim(ticket: &str) -> R<Plan> {
     let mut plans = PLANS.lock().unwrap();
     let index = plans
         .iter()
-        .position(|p| {
-            p.ticket.to_string() == ticket
-                && p.generation == GENERATION.load(Ordering::SeqCst)
-                && p.created.elapsed().as_secs() < 300
-        })
+        .position(|p| p.ticket.to_string() == ticket && p.fresh())
         .ok_or("前置清单已失效，请重新检查")?;
-    Ok(plans.remove(index).unwrap().items)
+    Ok(plans.remove(index).unwrap())
+}
+pub(crate) fn take(ticket: &str) -> R<Vec<Item>> {
+    Ok(claim(ticket)?.into_items())
 }
 
 fn visit(
@@ -123,6 +144,11 @@ fn resolve(
                 Item {
                     id,
                     name,
+                    manifest: file["hcontent_file"]
+                        .as_str()
+                        .filter(|v| workshop::valid(v))
+                        .unwrap_or_default()
+                        .to_owned(),
                     requires,
                     installed: false,
                 },

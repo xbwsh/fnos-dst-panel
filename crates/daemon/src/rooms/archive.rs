@@ -6,6 +6,8 @@ use std::{collections::BTreeMap, process::Command, sync::Mutex};
 const SHARDS: [&str; 2] = ["Master", "Caves"];
 const BAD: &str = "备份损坏或校验失败，未替换存档";
 const BUSY: &str = "正在处理存档，请稍后再试";
+const MAX_BACKUPS: usize = 500;
+const FULL: &str = "已满 500 份，请先下载并清理旧备份，为新备份或保护备份留出位置";
 static JOBS: Mutex<BTreeMap<u16, (&'static str, &'static str)>> = Mutex::new(BTreeMap::new());
 
 fn valid(key: &str) -> bool {
@@ -79,6 +81,14 @@ fn create(base: &Path, world: &Path, auto: bool) -> Result<()> {
     create_kind(base, world, if auto { "protect" } else { "manual" })
 }
 fn create_kind(base: &Path, world: &Path, kind: &str) -> Result<()> {
+    publish(base, world, kind, || Ok(()))
+}
+fn publish(
+    base: &Path,
+    world: &Path,
+    kind: &str,
+    check: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     let auto = kind == "protect";
     let before = plan::fingerprint(world)?;
     let paths = saves(world)?;
@@ -89,17 +99,7 @@ fn create_kind(base: &Path, world: &Path, kind: &str) -> Result<()> {
             Err("尚无存档，请先进入世界并正常保存后停服")
         };
     }
-    if disk(fs::read_dir(base))?
-        .filter(|e| {
-            e.as_ref()
-                .is_ok_and(|v| valid(&v.file_name().to_string_lossy()))
-        })
-        .take(500)
-        .count()
-        >= 500
-    {
-        return Err("单房间最多保留 500 份备份，请先下载并清理旧备份");
-    }
+    let rotation = plan::rotation(base, kind == "scheduled")?;
     let stage = base.join(".writing");
     clear(&stage)?;
     private_dir(&stage)?;
@@ -132,10 +132,33 @@ fn create_kind(base: &Path, world: &Path, kind: &str) -> Result<()> {
         .map_err(|_| IO)?
         .as_secs();
     let key = generation()?;
-    let info = object! {id:key.as_str(),at:at,auto:auto,kind:kind,master:paths.iter().any(|s|s.starts_with("Master")),caves:paths.iter().any(|s|s.starts_with("Caves")),bytes:disk(file.metadata())?.len(),sha256:digest(&stage)?};
+    let issue = match import::check_export(&file) {
+        Err(e) if e == IO || e == BAD => return Err(e),
+        Err(reason) => reason,
+        Ok(()) => "",
+    };
+    let info = object! {id:key.as_str(),at:at,auto:auto,kind:kind,master:paths.iter().any(|s|s.starts_with("Master")),caves:paths.iter().any(|s|s.starts_with("Caves")),bytes:disk(file.metadata())?.len(),sha256:digest(&stage)?,importIssue:issue};
     write(stage.join("info"), &info.dump())?;
     sync(&stage)?;
-    disk(fs::rename(stage, base.join(key)))?;
+    check()?;
+    disk(fs::rename(stage, base.join(&key)))?;
+    sync(base)?;
+    if rotation.is_empty() {
+        return Ok(());
+    }
+    // A failed publication never costs the previous good backup. Re-read
+    // the durable record and verify the actual digest before pruning.
+    let published = self::info(base, &key)?;
+    if published["sha256"] != digest(&base.join(&key))?.as_str() {
+        return Err(BAD);
+    }
+    for old in rotation {
+        if self::info(base, &old)?["kind"] != "scheduled" {
+            return Err(BAD);
+        }
+        fs::remove_dir_all(base.join(old))
+            .map_err(|_| "新备份已保留，清理旧定时备份失败，请检查权限并手动清理")?;
+    }
     sync(base)
 }
 fn info(base: &Path, key: &str) -> Result<json::JsonValue> {
@@ -151,6 +174,27 @@ fn info(base: &Path, key: &str) -> Result<json::JsonValue> {
         return Err(BAD);
     }
     Ok(data)
+}
+
+// Check older packages on demand, outside the list/dispatcher path. Read
+// access and local restores remain available without a metadata upgrade.
+fn check_old(base: &Path, key: &str) -> Result<()> {
+    let mut data = info(base, key)?;
+    let dir = base.join(key);
+    if digest(&dir)? != data["sha256"].as_str().ok_or(BAD)? {
+        return Err(BAD);
+    }
+    let issue = import::check_export(&dir.join("world.tar.gz"))
+        .err()
+        .unwrap_or("");
+    data["importIssue"] = issue.into();
+    let temp = dir.join(".info-check");
+    if temp.is_file() {
+        disk(fs::remove_file(&temp))?;
+    }
+    write(temp.clone(), &data.dump())?;
+    disk(fs::rename(temp, dir.join("info")))?;
+    sync(&dir)
 }
 
 // A directory rename commits the pair. Until then old directories win, even after daemon restart.
@@ -214,6 +258,13 @@ fn sync_tree(dir: &Path) -> Result<()> {
 }
 fn restore(base: &Path, world: &Path, key: &str) -> Result<()> {
     let data = info(base, key)?;
+    // Avoid a costly unpack when there is no slot for the mandatory
+    // protection copy. An empty target still needs no protection backup.
+    if let Err(e) = plan::rotation(base, false) {
+        if e != FULL || !saves(world)?.is_empty() {
+            return Err(e);
+        }
+    }
     let dir = base.join(key);
     if digest(&dir)? != data["sha256"].as_str().ok_or(BAD)? {
         return Err(BAD);
@@ -323,6 +374,7 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
     let task = match *op {
         "create" if key.is_empty() => "备份",
         "restore" if valid(key) => "恢复",
+        "check" if valid(key) => "检查导入兼容性",
         "due" if plan::due(&plan::load(&base)) => "定时备份",
         "import" if valid(key) => {
             let dir = root.parent().ok_or(IO)?.join("archive-inbox");
@@ -377,9 +429,11 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
         private_dir(world.parent().ok_or(IO)?)?;
         private_dir(&world)?;
     }
-    if matches!(*op, "create" | "due") && runtime::active(id) && runtime::status(id) != "running" {
-        return Err("请等待房间启停完成");
-    }
+    let epoch = if matches!(*op, "create" | "due") {
+        runtime::backup_epoch(id)?
+    } else {
+        None
+    };
     // The dispatcher returns before the archive worker finishes. Keep the
     // shutdown barrier through rollback, cleanup and final status publication.
     let guard = dst_protocol::archive_guard(root.parent().ok_or(IO)?)
@@ -390,9 +444,16 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
     if std::thread::Builder::new()
         .spawn(move || {
             let _guard = guard;
+            let check = || {
+                if runtime::backup_epoch(id)? != epoch {
+                    return Err("房间运行状态已变化，请稍后重新备份");
+                }
+                Ok(())
+            };
             let result = match operation.as_str() {
-                "create" => create(&base, &world, false),
-                "due" => plan::run(&base, &world),
+                "create" => publish(&base, &world, "manual", check),
+                "due" => plan::run(&base, &world, check),
+                "check" => check_old(&base, &key),
                 "restore" => restore(&base, &world, &key),
                 "rewind" => plan::rewind(&base, &world, id, count),
                 "import" => upload
@@ -416,6 +477,7 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
                 Err(_) => "清理或回滚未完成，请检查磁盘并刷新",
                 Ok(()) => result.err().unwrap_or(match operation.as_str() {
                     "restore" => "恢复完成，请核对模组后再启动",
+                    "check" => "已检查，请查看备份记录中的导入状态",
                     "import" => "已导入为本地备份，尚未替换当前世界",
                     "migrate" => "已复制为本地备份，尚未替换当前世界",
                     "rewind" => "回档指令已写入地面控制台，请进游戏核对进度",
@@ -525,6 +587,22 @@ fn archive_commands() {
     let list = || json::parse(&action(&root, "31\nrev\nlist\n").unwrap()).unwrap();
     let data = list();
     let id = data["items"][0]["id"].as_str().unwrap();
+    assert_eq!(
+        data["items"][0]["importIssue"],
+        "地面缺少有效索引或数字快照"
+    );
+    // Older metadata is readable and can be checked without replacing the
+    // archive or touching live progress.
+    let record = room(&root, 31).join("backups").join(id).join("info");
+    let mut old = data["items"][0].clone();
+    old.remove("importIssue");
+    fs::write(record, old.dump()).unwrap();
+    assert!(list()["items"][0]["importIssue"].is_null());
+    send("check", id);
+    assert_eq!(
+        list()["items"][0]["importIssue"],
+        "地面缺少有效索引或数字快照"
+    );
     fs::write(save.join("data"), "new").unwrap();
     send("restore", id);
     assert_eq!(read(save.join("data")).unwrap(), "old");
@@ -546,6 +624,127 @@ mod transfer_tests {
             z.write_all(b"x").unwrap();
         }
         z.finish().unwrap();
+    }
+    #[test]
+    fn exported_package_matches_external_checks() {
+        let root = std::env::temp_dir().join(generation().unwrap());
+        let world = root.join("world");
+        let imported = root.join("imported");
+        let master = world.join("Master/save/session/ABC");
+        let caves = world.join("Caves/save");
+        for p in [&master, &caves, &imported] {
+            private_dir(p).unwrap();
+        }
+        write(master.join("000002"), "data").unwrap();
+        write(caves.join("shardindex"), "").unwrap();
+        for valid in [false, true] {
+            let base = root.join(if valid { "complete" } else { "partial" });
+            private_dir(&base).unwrap();
+            if valid {
+                fs::write(caves.join("shardindex"), "index").unwrap();
+            }
+            create(&base, &world, false).unwrap();
+            let id = fs::read_dir(&base)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .file_name()
+                .into_string()
+                .unwrap();
+            let data = info(&base, &id).unwrap();
+            let file = base.join(&id).join("world.tar.gz");
+            assert!(file.is_file());
+            let result = import::import(&imported, &file);
+            let expected = if valid {
+                ""
+            } else {
+                "洞穴缺少有效索引或数字快照"
+            };
+            assert_eq!(data["importIssue"], expected);
+            assert_eq!(result.err().unwrap_or(""), expected);
+            if valid {
+                assert_eq!(
+                    read(imported.join(".unpack/Caves/save/shardindex")).unwrap(),
+                    "index"
+                );
+                assert_eq!(
+                    read(imported.join(".unpack/Master/save/session/ABC/000002")).unwrap(),
+                    "data"
+                );
+                // A sparse extension crosses the upload boundary without
+                // allocating 512 MiB in the memory-backed test filesystem.
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&file)
+                    .unwrap()
+                    .set_len(512 * 1024 * 1024 + 1)
+                    .unwrap();
+                assert_eq!(
+                    import::check_export(&file),
+                    Err("压缩包超过 512 MiB 上传上限")
+                );
+                assert_eq!(
+                    import::import(&imported, &file),
+                    Err("压缩包超过 512 MiB 上传上限")
+                );
+            }
+            clear(&imported.join(".unpack")).unwrap();
+        }
+        clear(&root).unwrap();
+    }
+    #[test]
+    fn full_room_rotates_only_after_verified_publication() {
+        let root = std::env::temp_dir().join(generation().unwrap());
+        let world = root.join("world");
+        let base = root.join("archive");
+        private_dir(&base).unwrap();
+        private_dir(&world.join("Master/save")).unwrap();
+        write(world.join("Master/save/shardindex"), "test").unwrap();
+        plan::configure(&base, "1:1").unwrap();
+        for i in 1..=MAX_BACKUPS {
+            let id = format!("{i:032x}");
+            let path = base.join(&id);
+            private_dir(&path).unwrap();
+            fs::write(path.join("world.tar.gz"), "old").unwrap();
+            fs::write(path.join("info"), object! {id:id,kind:"manual"}.dump()).unwrap();
+        }
+        assert!(plan::run(&base, &world, || Ok(()))
+            .unwrap_err()
+            .contains("没有可轮换"));
+        let first = format!("{:032x}", 1);
+        // Keep the previously published item even if its clock is ahead of
+        // the incoming one. Only remove it on successful rotation.
+        fs::write(
+            base.join(&first).join("info"),
+            object! {id:first.as_str(),kind:"scheduled",at:9999999999u64}.dump(),
+        )
+        .unwrap();
+        assert_eq!(create(&base, &world, false), Err(FULL));
+        assert_eq!(create(&base, &world, true), Err(FULL));
+        assert_eq!(
+            plan::run(&base, &world, || Err("测试发布中止")),
+            Err("测试发布中止")
+        );
+        assert_eq!(read(base.join(&first).join("world.tar.gz")).unwrap(), "old");
+        plan::run(&base, &world, || Ok(())).unwrap();
+        assert!(!base.join(first).exists());
+        let items = fs::read_dir(&base)
+            .unwrap()
+            .filter_map(|e| info(&base, &e.unwrap().file_name().to_string_lossy()).ok())
+            .collect::<Vec<_>>();
+        assert_eq!(items.len(), MAX_BACKUPS);
+        assert_eq!(
+            items.iter().filter(|v| v["kind"] == "manual").count(),
+            MAX_BACKUPS - 1
+        );
+        assert_eq!(items.iter().filter(|v| v["kind"] == "scheduled").count(), 1);
+        // The total quota is still enforced if configured retention exceeds
+        // the number of slots left by non-scheduled records.
+        plan::configure(&base, "1:7").unwrap();
+        plan::run(&base, &world, || Ok(())).unwrap();
+        assert_eq!(plan::rotation(&base, true).unwrap().len(), 1);
+        clear(&root).unwrap();
     }
     #[test]
     fn zip_import_migrate_and_restore() {
@@ -625,8 +824,8 @@ mod transfer_tests {
         assert!(plan::configure(&base, "1:0").is_err());
         create(&base, &world, false).unwrap();
         create(&base, &world, true).unwrap();
-        plan::run(&base, &world).unwrap();
-        plan::run(&base, &world).unwrap();
+        plan::run(&base, &world, || Ok(())).unwrap();
+        plan::run(&base, &world, || Ok(())).unwrap();
         let mut kinds: Vec<_> = fs::read_dir(&base)
             .unwrap()
             .filter_map(|e| info(&base, &e.unwrap().file_name().to_string_lossy()).ok())

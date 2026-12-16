@@ -1,6 +1,7 @@
 //! Upstream Linux releases with pinned offline fallback. Never run its installer or rewrite the Steam depot.
-use super::{command, game, interruptible, lock, stopping};
+use super::{command, game, interruptible_until, lock, task::Run};
 use dst_dst::quote;
+use dst_protocol::stopping;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -23,10 +24,15 @@ const LIBS: [&str; 4] = [
 ];
 pub struct Engine {
     star: bool,
-    job: Mutex<(bool, String)>,
+    job: Mutex<Job>,
     checking: AtomicBool,
     failed: AtomicBool,
-    cancel: AtomicBool,
+}
+// Metadata refreshes may run concurrently with other engines or Steam tasks.
+// Keep each engine's cancellation token local to its own job.
+struct Job {
+    run: Option<Run>,
+    message: String,
 }
 pub static JIT: Engine = Engine::new(false);
 pub static STAR: Engine = Engine::new(true);
@@ -52,10 +58,12 @@ impl Engine {
     const fn new(star: bool) -> Self {
         Self {
             star,
-            job: Mutex::new((false, String::new())),
+            job: Mutex::new(Job {
+                run: None,
+                message: String::new(),
+            }),
             checking: AtomicBool::new(false),
             failed: AtomicBool::new(false),
-            cancel: AtomicBool::new(false),
         }
     }
     fn dir(&self, root: &Path) -> PathBuf {
@@ -84,7 +92,7 @@ impl Engine {
         }
     }
     fn phase(&'static self, message: &str) {
-        self.job.lock().unwrap().1 = message.into()
+        self.job.lock().unwrap().message = message.into()
     }
     fn installed(&'static self, root: &Path) -> bool {
         let dir = self.dir(root).join("engine");
@@ -103,8 +111,9 @@ impl Engine {
             .map(|m| m.len())
             .unwrap_or(0);
         format!(
-            r#"{{"version":"{}","size":{},"checking":{},"checkFailed":{},"checkedAt":{},"autoUpdate":{},"updateAvailable":{},"installed":{},"busy":{},"message":{},"bytes":{},"changed":{}}}"#,
+            r#"{{"version":"{}","sha256":"{}","size":{},"checking":{},"checkFailed":{},"checkedAt":{},"autoUpdate":{},"updateAvailable":{},"installed":{},"busy":{},"message":{},"bytes":{},"changed":{},"control":{}}}"#,
             target.version,
+            target.sha,
             target.size,
             self.checking.load(Ordering::Relaxed),
             self.failed.load(Ordering::Relaxed),
@@ -112,10 +121,11 @@ impl Engine {
             self.dir(root).join(".jit-auto").is_file(),
             target.newer(root, self),
             quote(&version),
-            job.0,
-            quote(&job.1),
+            job.run.is_some(),
+            quote(&job.message),
             bytes,
-            !version.is_empty() && (build.is_empty() || checked != build)
+            !version.is_empty() && (build.is_empty() || checked != build),
+            job.run.as_ref().map_or_else(|| "null".into(), Run::info)
         )
     }
     pub fn recover(&'static self, root: &Path) -> Result<()> {
@@ -135,18 +145,38 @@ impl Engine {
         Ok(())
     }
     fn cancelled(&'static self) -> bool {
-        stopping() || self.cancel.load(Ordering::Relaxed)
+        stopping()
+            || self
+                .job
+                .lock()
+                .unwrap()
+                .run
+                .as_ref()
+                .is_some_and(Run::cancelled)
     }
-    pub fn start(&'static self, root: &Path, op: &str) -> Result<()> {
+    fn seal(&'static self) -> bool {
+        self.job.lock().unwrap().run.as_mut().is_some_and(Run::seal)
+    }
+    pub fn start(&'static self, root: &Path, request: &str) -> Result<()> {
+        let (op, args) = request
+            .split_once('\n')
+            .map_or((request, None), |(op, args)| (op, Some(args)));
+        // Only the background scheduler may install without a user-selected release.
+        if op == "automatic" || (args.is_some() && !matches!(op, "install" | "import" | "cancel")) {
+            return Err("引擎操作无效");
+        }
+        self.start_job(root, op, args)
+    }
+    fn start_job(&'static self, root: &Path, op: &str, args: Option<&str>) -> Result<()> {
         let mut job = self.job.lock().unwrap();
         if op == "cancel" {
-            if !job.0 {
-                return Err("当前没有引擎任务");
-            }
-            self.cancel.store(true, Ordering::Relaxed);
-            return Ok(());
+            return job
+                .run
+                .as_mut()
+                .ok_or("当前没有引擎任务")?
+                .cancel(args.ok_or("缺少引擎任务编号，请刷新页面")?);
         }
-        if job.0 {
+        if job.run.is_some() {
             return Err("已有引擎任务进行中");
         }
         if op == "auto-on" || op == "auto-off" {
@@ -155,10 +185,10 @@ impl Engine {
                     return Err("请先安装引擎");
                 }
                 io(fs::write(self.dir(root).join(".jit-auto"), "1"))?;
-                job.1 = "已启用自动更新".into();
+                job.message = "已启用自动更新".into();
             } else {
                 self.disable_auto(root)?;
-                job.1 = "已关闭自动更新".into();
+                job.message = "已关闭自动更新".into();
             }
             return Ok(());
         }
@@ -173,41 +203,63 @@ impl Engine {
         } else {
             let guard = lock(root).map_err(|_| "请先停止所有房间并等待其他任务结束")?;
             self.recover(root)?;
-            if op == "automatic"
-                && (!self.dir(root).join(".jit-auto").is_file()
-                    || !release::target(root, self).newer(root, self))
-            {
-                return Err("无需更新");
-            }
             Some(guard)
+        };
+        // Compare the confirmation while locked and pass this exact release
+        // to the worker. Never re-read the cache later to select a download.
+        let target = if matches!(op, "install" | "import" | "automatic") {
+            let target = release::target(root, self);
+            if op == "automatic" {
+                if !self.dir(root).join(".jit-auto").is_file() || !target.newer(root, self) {
+                    return Err("无需更新");
+                }
+            } else if args.and_then(|s| s.split_once('\n'))
+                != Some((target.version.as_str(), target.sha.as_str()))
+            {
+                return Err("引擎版本或校验信息已变化，请刷新并重新确认安装");
+            }
+            Some(target)
+        } else {
+            None
         };
         if stopping() {
             return Err("应用正在停用");
         }
         let root = root.to_owned();
         let op = op.to_string();
-        self.cancel.store(false, Ordering::Relaxed);
-        *job = (true, "正在准备…".into());
+        let mut run = Run::new(if self.star { "starvejit" } else { "jit" });
+        if matches!(op.as_str(), "remove" | "check") {
+            // These operations touch the live directory immediately.
+            run.seal();
+        }
+        job.run = Some(run);
+        job.message = "正在准备…".into();
         self.checking.store(op == "refresh", Ordering::Relaxed);
         drop(job);
         if thread::Builder::new()
             .spawn(move || {
                 let _guard = guard;
-                let result = self.execute(&root, &op);
+                let result = self.execute(&root, &op, target.as_ref());
+                let mut job = self.job.lock().unwrap();
+                let cancelled = job.run.take().is_some_and(|run| run.cancelled());
                 if op == "refresh" {
-                    self.failed.store(result.is_err(), Ordering::Relaxed);
+                    self.failed
+                        .store(!cancelled && result.is_err(), Ordering::Relaxed);
                 }
                 self.checking.store(false, Ordering::Relaxed);
-                let message = match result {
-                    Ok(m) => m,
-                    Err(m) => m,
-                };
-                *self.job.lock().unwrap() = (false, message.to_string());
+                job.message = match result {
+                    _ if cancelled && op == "refresh" => "已取消检查",
+                    _ if cancelled => "已取消，原引擎保持不变",
+                    Ok(m) | Err(m) => m,
+                }
+                .to_string();
             })
             .is_err()
         {
             self.checking.store(false, Ordering::Relaxed);
-            *self.job.lock().unwrap() = (false, String::new());
+            let mut job = self.job.lock().unwrap();
+            job.run = None;
+            job.message.clear();
             return Err("无法启动引擎任务");
         }
         Ok(())
@@ -218,7 +270,12 @@ impl Engine {
             r => io(r),
         }
     }
-    fn execute(&'static self, root: &Path, op: &str) -> Result<&'static str> {
+    fn execute(
+        &'static self,
+        root: &Path,
+        op: &str,
+        target: Option<&release::Release>,
+    ) -> Result<&'static str> {
         if op == "refresh" {
             return release::refresh(root, self);
         }
@@ -239,14 +296,13 @@ impl Engine {
             }
             return Ok("动态库检查通过，实际引擎请在房间启动后查看");
         }
+        let target = target.ok_or("缺少引擎安装信息")?;
         io(fs::create_dir(&work))?;
-        let result = self.stage(root, &work, op);
-        if result.is_err() || self.cancelled() {
+        let result = self.stage(root, &work, op, target);
+        if result.is_err() || stopping() || !self.seal() {
             Self::cleanup(&work)?;
-            if self.cancelled() {
-                return Err("已取消，原引擎保持不变");
-            }
             result?;
+            return Err("已取消，原引擎保持不变");
         }
         if live.is_dir() {
             io(fs::rename(&live, &old))?
@@ -261,8 +317,13 @@ impl Engine {
         }
         Ok("组件已安装，房间设置未更改。可在房间配置中选择运行引擎。")
     }
-    fn stage(&'static self, root: &Path, work: &Path, op: &str) -> Result<()> {
-        let target = release::target(root, self);
+    fn stage(
+        &'static self,
+        root: &Path,
+        work: &Path,
+        op: &str,
+        target: &release::Release,
+    ) -> Result<()> {
         if release::number(&target.version)
             < release::number(
                 &fs::read_to_string(self.dir(root).join("engine/release")).unwrap_or_default(),
@@ -279,7 +340,7 @@ impl Engine {
             io(fs::rename(src, &file))?;
         } else {
             self.phase("正在从 GitHub 下载");
-            let out = super::interruptible_until(
+            let out = interruptible_until(
                 command("curl", work).args([
                     "--disable",
                     "--fail",
@@ -308,6 +369,8 @@ impl Engine {
             }
         }
         self.phase("正在核对 SHA-256");
+        let interruptible =
+            |cmd: &mut std::process::Command| interruptible_until(cmd, || self.cancelled());
         let out = interruptible(command("sha256sum", work).arg("package.zip"))
             .map_err(|_| "缺少 sha256sum")?;
         if io(fs::metadata(&file))?.len() != target.size
@@ -474,6 +537,58 @@ impl Engine {
         io(fs::write(dir.join("build"), game::build(&game)))?;
         Ok((module, compat))
     }
+}
+
+#[test]
+fn engine_target_must_match_confirmation() {
+    let root = std::env::temp_dir().join(format!("jit-target-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    for engine in [&JIT, &STAR] {
+        let (version, _, sha) = engine.pin();
+        for op in ["install", "import"] {
+            for request in [
+                op.into(),
+                format!("{op}\n0.0.1\n{sha}"),
+                format!("{op}\n{version}\n{}", "0".repeat(64)),
+                format!("{op}\n{version}\n{sha}\nextra"),
+            ] {
+                assert!(engine
+                    .start(&root, &request)
+                    .unwrap_err()
+                    .contains("重新确认"));
+            }
+        }
+        assert!(engine.start(&root, "automatic").is_err());
+        assert_eq!(engine.start_job(&root, "automatic", None), Err("无需更新"));
+        assert!(engine.job.lock().unwrap().run.is_none());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn engine_cancel_is_scoped_and_exclusive_with_publication() {
+    static TEST: Engine = Engine::new(false);
+    let root = Path::new(".");
+    let begin = || {
+        let run = Run::new("jit");
+        let info = json::parse(&run.info()).unwrap();
+        TEST.job.lock().unwrap().run = Some(run);
+        format!("cancel\n{}", info["id"].as_str().unwrap())
+    };
+    let first = begin();
+    assert!(TEST.start(root, "cancel").is_err());
+    assert!(TEST.start(root, &first).is_ok());
+    assert!(!TEST.seal());
+    let second = begin();
+    assert!(TEST.start(root, &first).is_err());
+    assert!(TEST.seal());
+    assert!(TEST.start(root, &second).is_err());
+    let third = begin();
+    let accepted = thread::spawn(move || TEST.start(Path::new("."), &third).is_ok());
+    let published = TEST.seal();
+    assert_ne!(published, accepted.join().unwrap());
+    TEST.job.lock().unwrap().run = None;
+    assert!(TEST.start(root, &second).is_err());
 }
 // Linux ELF NT_GNU_BUILD_ID note from StarveJIT v1.2.2 dst/sj_dst_inject.c.
 fn matches_star_122(header: &[u8]) -> bool {

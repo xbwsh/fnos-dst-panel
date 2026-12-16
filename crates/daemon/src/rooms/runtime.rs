@@ -15,6 +15,7 @@ use std::{
 #[derive(Default)]
 struct State {
     phase: &'static str,
+    run_id: u64,
     command: &'static str,
     lines: VecDeque<String>,
     engine_events: VecDeque<String>,
@@ -59,7 +60,18 @@ fn session(id: u16) -> Session {
     SESSIONS.lock().unwrap().entry(id).or_default().clone()
 }
 pub(super) fn status(id: u16) -> &'static str {
-    session(id).lock().unwrap().phase
+    session(id).lock().unwrap().reported()
+}
+// The process enters "running" before its shards are ready. An automatic
+// restart or engine fallback can also replace both children during packing.
+pub(super) fn backup_epoch(id: u16) -> Result<Option<u64>> {
+    let session = session(id);
+    let state = session.lock().unwrap();
+    match state.reported() {
+        "" | "failed" => Ok(None),
+        "running" if state.command.is_empty() => Ok(Some(state.run_id)),
+        _ => Err("请等待地面和已启用的洞穴就绪，或正常停服后再备份"),
+    }
 }
 pub(super) fn forget(id: u16) {
     SESSIONS.lock().unwrap().remove(&id);
@@ -452,6 +464,70 @@ fn isolated_mod_tree_and_early_failure() {
     }
     restore_mods(&star).unwrap();
     fs::remove_dir_all(base).unwrap()
+}
+#[test]
+fn scheduled_backup_waits_for_caves() {
+    let base = std::env::temp_dir().join(generation().unwrap());
+    let root = base.join("rooms");
+    let id = 27;
+    let cfg = room(&root, id).join("config");
+    let backups = room(&root, id).join("backups");
+    let old = backups.join(generation().unwrap());
+    let save = world_path(&root, id).unwrap().join("Master/save");
+    for dir in [&old, &cfg, &save] {
+        private_dir(dir).unwrap();
+    }
+    write(save.join("shardindex"), "day").unwrap();
+    write(cfg.join(".revision"), "rev").unwrap();
+    write(
+        backups.join("schedule.json"),
+        r#"{"hours":1,"keep":1,"next":0}"#,
+    )
+    .unwrap();
+    write(old.join("world.tar.gz"), "old").unwrap();
+    write(
+        old.join("info"),
+        &json::object! {id:old.file_name().unwrap().to_str().unwrap(),kind:"scheduled"}.dump(),
+    )
+    .unwrap();
+    let worker = session(id);
+    {
+        let mut state = worker.lock().unwrap();
+        state.phase = "running";
+        state.monitor = monitor::Monitor::new(true);
+        state.monitor.consume(
+            "Master",
+            "[00:00:28]: Server registered via geo DNS in ap-east-1",
+        );
+    }
+    assert_eq!(status(id), "starting");
+    assert!(super::archive::action(&root, "27\nrev\ncreate\n").is_err());
+    super::archive::tick(&root, &Blocked::new());
+    assert!(!super::archive::busy(id));
+    assert!(old.is_dir());
+    assert!(read(backups.join("schedule.json"))
+        .unwrap()
+        .contains(r#""next":0"#));
+    worker.lock().unwrap().monitor.consume(
+        "Caves",
+        "[00:00:30]: [Shard] secondary shard LUA is now ready!",
+    );
+    assert_eq!(status(id), "running");
+    super::archive::tick(&root, &Blocked::new());
+    for _ in 0..1000 {
+        if !super::archive::busy(id) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!super::archive::busy(id));
+    assert!(!old.exists());
+    assert!(read(backups.join("schedule.json"))
+        .unwrap()
+        .contains("定时备份完成"));
+    super::archive::forget(id);
+    forget(id);
+    fs::remove_dir_all(base).unwrap();
 }
 #[test]
 fn unreadable_room_still_accepts_revision_checked_stop() {
@@ -885,7 +961,11 @@ fn shutdown_timeout_allows_force() {
 
 fn run(plan: &Plan, s: &Session, stopping: fn() -> bool) -> bool {
     let started = Instant::now();
-    s.lock().unwrap().monitor = monitor::Monitor::new(plan.caves);
+    {
+        let mut state = s.lock().unwrap();
+        state.run_id = state.run_id.wrapping_add(1);
+        state.monitor = monitor::Monitor::new(plan.caves);
+    }
     let world_dir = room(&plan.root.join("worlds"), plan.id);
     let mut children = Vec::new();
     let mut failure = None;

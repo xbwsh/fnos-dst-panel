@@ -6,6 +6,7 @@ async function test(browser){
  page.setDefaultTimeout(3500)
  const errors=[],posts=[]
  let backupTasks=[],roomIssues=[],queueError=""
+ let snapshotStatus=200,roomsStatus=200
  let batchFixture=false,batchJob=null,cardJob=null
  const batchItems=[{id:'123',ready:true,name:'测试模组',manifest:'1',requires:['777']},{id:'777',ready:true,manifest:'1',name:'前置库'},{id:'999',ready:true,name:'临时模组',manifest:'1'}]
  let coverRequests=0,roomCache=true
@@ -18,7 +19,10 @@ async function test(browser){
  let scanned=false,score=null,scanCount=0
  page.on('dialog',async d=>{errors.push(d.message());await d.dismiss()})
  page.on('pageerror',e=>{console.log(e.message);errors.push(e.message)})
- page.on('console',m=>{if(m.type()==='error')errors.push(m.text())})
+ page.on('console',m=>{
+   const expected=/\/api\/(rooms|snapshot)$/.test(m.location().url)&&/Failed to load resource.*(503|401|403)/.test(m.text())
+   if(m.type()==='error'&&!expected)errors.push(m.text())
+ })
  const room={id:1,rev:'abc',name:'松林小屋',phase:'',token:true,players:6,caves:true,port:10999,mode:'survival',jit:true,metrics:[]}
  const rooms=[room]
  const password='松"林\\123'
@@ -31,11 +35,13 @@ async function test(browser){
   if(route.request().url()==='https://images.steamusercontent.com/broken.png')
     return route.fulfill({contentType:'image/png',body:'invalid'})
   const path=new URL(route.request().url()).pathname.slice('/app/dstpanel/'.length)
+  const status=path==='api/snapshot'?snapshotStatus:path==='api/rooms'&&route.request().method()==='GET'?roomsStatus:200
+  if(status!==200)return route.fulfill({status,contentType:'text/html',body:'Gateway unavailable'})
   if(path==='api/archive/upload')return route.fulfill({json:{key:'c'.repeat(32)}})
   if(path==='api/rooms'&&route.request().postData()?.startsWith('archive\n')){
     const op=route.request().postData().split('\n')[3]
     if(op!=='list')backupTasks.push(op)
-    return route.fulfill({json:{schedule:{hours:0,keep:7,next:0},snapshots:[{number:'0000123',at:1700000000,bytes:1024}],items:[{id:'a'.repeat(32),at:1700000000,bytes:1024,caves:true,master:true}],task:'',message:''}})
+    return route.fulfill({json:{schedule:{hours:0,keep:7,next:0},snapshots:[{number:'0000123',at:1700000000,bytes:1024}],items:[{id:'a'.repeat(32),at:1700000000,bytes:1024,caves:true,master:true,importIssue:'洞穴缺少有效索引或数字快照'}],task:'',message:''}})
   }
   if(path==='api/rooms'&&route.request().postData()?.endsWith('\nhistory')){
     const points=Array.from({length:145},(_,i)=>[(144-i)*6,+(26+6*Math.sin(i/7)+i%4).toFixed(1),730112,99,1234,2])
@@ -142,7 +148,7 @@ async function test(browser){
   if(clientQuery&&body?.startsWith('catalog\npoll'))return route.fulfill({json:{rows:[],clientIds:['789'],pages:1}})
   if(body?.startsWith('catalog\n'))return route.fulfill({json:body.includes('poll')?{rows:[{id:'456',name:'在线测试模组',author:'测试作者',description:'模组介绍与使用说明'.repeat(24),bytes:16777216,updated:1788888888}],pages:2}:{ticket:'1'}})
   if(path==='api/rooms'&&route.request().method()==='POST')posts.push(route.request().postData())
-  const data={'api/rooms':{rooms,workshop:batchFixture?{tasks,items:batchItems,steam:true,job:batchJob}:{tasks,items:[{id:'123',ready:true,name:'测试模组',requires:['777']},{id:'777',ready:true,name:'前置库'}],steam:true,job:cardJob},globalRev:'r1',starEngine:{installed:'1.2.2',version:'1.2.2',checkedAt},engine:{installed:'3.4.3',checkedAt,version:'3.4.3',autoUpdate:posts.includes('engine\nauto-on')},nextPort:11001,benchmark:{result:score}},'api/snapshot':{writable:true,available:8100000,cores:4,total:16777216,disk:450000000,load1:0.65,system:'1.2',cpu:'示例处理器',arch:'x86_64'},'api/steam':{updates:{checkedAt,steam:1794537082,game:27075230},version:'1794537082',installed:true,status:'',ld32:true,logs:[],game:{ready:true,task:'',logs:[],build:'26971990',version:'719123'}}}
+  const data={'api/rooms':{rooms,workshop:batchFixture?{tasks,items:batchItems,steam:true,job:batchJob}:{tasks,items:[{id:'123',ready:true,name:'测试模组',requires:['777']},{id:'777',ready:true,name:'前置库'}],steam:true,job:cardJob},globalRev:'r1',starEngine:{sha256:'b'.repeat(64),installed:'1.2.2',version:'1.2.2',checkedAt},engine:{sha256:'a'.repeat(64),installed:'3.4.3',checkedAt,version:'3.4.3',autoUpdate:posts.includes('engine\nauto-on')},nextPort:11001,benchmark:{result:score}},'api/snapshot':{writable:true,available:8100000,cores:4,total:16777216,disk:450000000,load1:0.65,system:'1.2',cpu:'示例处理器',arch:'x86_64'},'api/steam':{updates:{checkedAt,steam:1794537082,game:27075230},version:'1794537082',installed:true,status:'',ld32:true,logs:[],game:{ready:true,task:'',logs:[],build:'26971990',version:'719123'}}}
   data['api/rooms'].roomIssues=roomIssues
   data['api/rooms'].workshop.queueError=queueError
   if(path==='api/snapshot' && holdSnapshot)await holdSnapshot
@@ -264,6 +270,23 @@ async function test(browser){
  // Hold a real polling cycle long enough to see transient spinners and reflow.
  const refresh=page.getByRole('button',{name:'刷新',exact:true})
  const badge=page.locator('.rooms .badge').first()
+ const alert=page.locator('.refresh-warning')
+ async function refreshWithFailure(which){
+   if(which==='rooms')roomsStatus=503
+   else snapshotStatus=503
+   await refresh.click()
+   await alert.filter({hasText:which==='rooms'?/房间状态刷新失败，保留 \d+:\d+:\d+/:/设备信息刷新失败，保留 \d+:\d+:\d+/}).waitFor()
+   await page.locator('header button[aria-busy="true"]').waitFor({state:'hidden'})
+ }
+ async function recoverRefresh(){
+   roomsStatus=snapshotStatus=200
+   await refresh.click()
+   await alert.waitFor({state:'hidden'})
+ }
+ await refreshWithFailure('rooms')
+ assert(await page.locator('.page-content').evaluate(e=>e.inert))
+ assert(await page.getByText(room.name,{exact:true}).first().isVisible())
+ await recoverRefresh()
  const spinner=badge.locator('.room-spinner')
  for(const [phase,label] of [['starting','开启中'],['failed','异常退出'],['starting','开启中'],['running','运行中'],['','已关闭']]){
    room.phase=phase
@@ -348,7 +371,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.17.0.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.18.0.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -438,7 +461,7 @@ async function test(browser){
    assert.ok(layout.columns>=min&&layout.width<400)
    if(width===1920){
      await page.locator('.worldCard img').first().evaluate(img=>img.decode())
-     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.17.0.png'})
+     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.18.0.png'})
      await page.locator('#worldSearch').fill('season_start')
      await page.locator('#generation').click()
      await page.locator('#worldSearch').fill('season_start')
@@ -498,7 +521,7 @@ async function test(browser){
    assert.ok(await page.locator('#starPanel').evaluate(el=>el.scrollWidth<=el.clientWidth))
    const card=page.locator('#jitPanel')
    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
-   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.17.0-'+width+'.png'})
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.18.0-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
@@ -633,7 +656,7 @@ async function test(browser){
  await page.locator('.shell:not(.dark)').waitFor()
  await page.waitForTimeout(350)
  await checkFixedHeader()
- if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.17.0.png',fullPage:true})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.18.0.png',fullPage:true})
  for(const n of ['5','15','30','60'])await pick('趋势时间范围','最近 '+n+' 分钟')
  for(const i of ['CPU 趋势','内存趋势','模拟速度趋势','实体趋势','玩家趋势'])await pick('趋势指标',i)
  await page.getByText('玩家峰值 2 人').waitFor()
@@ -654,6 +677,7 @@ async function test(browser){
  await click('存档管理')
  const archive=page.locator('.archives')
  await archive.getByText('地面 + 洞穴',{exact:true}).first().waitFor()
+ await archive.getByText(/仅打包.*洞穴缺少有效索引或数字快照/).first().waitFor()
  assert.match(await archive.locator('a[download]').getAttribute('href'),/backup\/1\/a{32}$/)
  assert(await archive.getByRole('button',{name:'恢复'}).first().isDisabled())
  await archive.getByText('游戏回档',{exact:true}).first().click()
@@ -749,6 +773,9 @@ async function test(browser){
  assert.equal(await page.getByText('已选 1 项',{exact:true}).count(),0)
  await page.locator('.bulk .n-checkbox').click()
  await page.getByText('已选 2 项',{exact:true}).waitFor()
+ await refreshWithFailure('rooms')
+ assert.equal(await page.getByText('已选 2 项',{exact:true}).count(),1)
+ await recoverRefresh()
  await click('批量移除 · 1')
  assert.match(await page.locator('#question-body').innerText(),/跳过 1/)
  assert.equal((await page.locator('#question-body').innerText()).split('\n')[1],'前置库（777）')
@@ -836,6 +863,10 @@ async function test(browser){
  const proxyPass=settings.getByLabel('代理密码')
  assert.equal(await proxyPass.inputValue(),'p@:%40')
  assert.equal(await proxyPass.getAttribute('type'),'password')
+ await refreshWithFailure('snapshot')
+ assert.equal(await proxy.inputValue(),'localhost')
+ await recoverRefresh()
+ assert.equal(await proxyPass.inputValue(),'p@:%40')
  assert(await settings.getByText('由代理解析域名').isVisible())
  await click('测试连接')
  await settings.getByText(/连接成功 · 167 ms/).waitFor()
@@ -858,7 +889,7 @@ async function test(browser){
      await page.setViewportSize({width,height:width===390?1700:1080})
      await settings.screenshot({path:'dist/proxy-'+width+'.png'})
    }
-   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.17.0.png'})
+   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.18.0.png'})
  }
  await page.setViewportSize({width:390,height:820})
  await proxy.fill('other.test')
@@ -888,6 +919,13 @@ async function test(browser){
  await pick('工坊排序','最新发布')
  await sorted
  await page.getByText('在线测试模组',{exact:true}).waitFor()
+ await page.locator('.pager').getByText('下一页',{exact:true}).click()
+ await page.getByText('第 2 / 2 页',{exact:true}).waitFor()
+ await refreshWithFailure('snapshot')
+ await recoverRefresh()
+ assert(await page.getByText('第 2 / 2 页',{exact:true}).isVisible())
+ await page.locator('.pager').getByText('上一页',{exact:true}).click()
+ await page.getByText('第 1 / 2 页',{exact:true}).waitFor()
  assert(await page.locator('.workshop').first().evaluate(e=>e.scrollWidth<=e.clientWidth+1))
  assert(await page.locator('.catalog section p').first().evaluate(el=>{
    const css=getComputedStyle(el)
@@ -895,7 +933,7 @@ async function test(browser){
  }))
  if(process.env.MOD_PREVIEW){
    await page.waitForTimeout(450)
-   await page.screenshot({path:'dist/mods-0.17.0.png'})
+   await page.screenshot({path:'dist/mods-0.18.0.png'})
  }
  await page.locator('.catalog-open').click()
  await profile.getByText('98.0%',{exact:true}).waitFor()
@@ -1080,6 +1118,18 @@ async function test(browser){
  queueError=''
  await page.getByLabel('刷新',{exact:true}).click()
  await page.locator('.task-link [role=alert]').waitFor({state:'detached'})
+ tasks=[{key:'new123',id:'123',mode:'update',state:'blocked',message:'请先停服',created:1700000000}]
+ batchJob={taskKey:'stale123',stage:'failed',id:'123',rootId:'123',message:'过期的任务记录'}
+ await refresh.click()
+ await page.locator('nav a[href="#/tasks"]').click()
+ await page.locator('.tasks').getByText('等待停服',{exact:true}).waitFor()
+ assert.equal(await page.getByText('过期的任务记录').count(),0)
+ await page.locator('nav a[href="#/"]').click()
+ await page.getByRole('button',{name:/全局令牌/}).click()
+ await page.locator('#globalValue').fill('mock-test-token')
+ roomsStatus=403
+ await page.getByText(/登录已失效/).waitFor({timeout:9000})
+ assert.equal(await page.locator('.shell,#globalValue,dialog[open]').count(),0)
  assert.deepEqual(errors,[])
  console.log('Vue gateway CSP, navigation, edit, tools, token, mobile OK')
 }

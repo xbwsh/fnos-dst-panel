@@ -21,7 +21,7 @@ const themeOverrides:GlobalThemeOverrides={
   Dialog:{borderRadius:'var(--dst-radius-surface)'},
   Card:{borderRadius:'var(--dst-radius-surface)'}
 }
-const credit='v0.17.0 · 关东'
+const credit='v0.18.0 · 关东'
 const repository='https://github.com/xbwsh/fnos-dst-panel'
 const panel=usePanel()
 const route=useRoute()
@@ -34,7 +34,8 @@ const root=document.createElement('div').attachShadow({mode:'open'})
 // Only static bundled controls are parsed as HTML. Server values use textContent.
 root.innerHTML='<style>'+scrollbarStyle+controlsStyle+'</style>'+controlsHtml
 const confirmation=ref<InstanceType<typeof PanelConfirm>>()
-const requestConfirm=(...args:Parameters<InstanceType<typeof PanelConfirm>['ask']>)=>confirmation.value!.ask(...args)
+const requestConfirm=(...args:Parameters<InstanceType<typeof PanelConfirm>['ask']>)=>confirmation.value?.ask(...args)??Promise.resolve(false)
+watch(()=>panel.roomsStale,stale=>{if(stale)confirmation.value?.dismiss()})
 watch(()=>route.fullPath,()=>confirmation.value?.dismiss())
 watch([()=>route.path,()=>route.query.tab,editorVisible],()=>{
   if(content.value)content.value.scrollTop=0
@@ -49,6 +50,7 @@ watch(toolsVisible,visible=>{
   if(visible)commands.openTools()
 },{immediate:true})
 function reload(){
+  if(panel.sessionExpired)return
   return Promise.all([panel.refresh(),toolsVisible.value?commands.loadSteam():undefined])
 }
 const manualRefresh=ref(false)
@@ -68,7 +70,8 @@ useIntervalFn(panel.refresh,5000,{immediateCallback:true})
 watch(visibility,v=>{if(v==='visible')reload()})
 </script>
 <template>
-<NConfigProvider :theme-overrides="themeOverrides" :theme="dark?darkTheme:null">
+<p v-if="panel.sessionExpired" role="alert" class="session-expired">登录已失效，请从飞牛管理员桌面重新打开应用。</p>
+<NConfigProvider v-else :theme-overrides="themeOverrides" :theme="dark?darkTheme:null">
 <PanelConfirm ref="confirmation"/>
 <ControlSelects :root="root"/>
 <div class="shell" :class="{dark,collapsed,editing:editorVisible}">
@@ -100,14 +103,14 @@ watch(visibility,v=>{if(v==='visible')reload()})
         </NButton>
       </div>
     </header>
-    <div class="page-content" ref="content">
-      <p v-if="panel.error" role="alert" class="notice">{{ panel.error }}</p>
+    <div v-if="panel.error" role="alert" class="refresh-warning">{{ panel.error }} 将自动重试。</div>
+    <div class="page-content" ref="content" :inert="panel.roomsStale && route.path!=='/network' && !toolsVisible">
       <div class="management-host" ref="host"></div>
-      <template v-if="panel.device && !editorVisible">
+      <template v-if="!editorVisible && (panel.management || route.path==='/network' || (panel.device && route.path==='/performance'))">
         <RouterView/>
-        <footer>{{ toolsVisible?'本地状态刷新于':'最近更新' }} {{ panel.updated }}　·　{{ toolsVisible?'点击「检查全部更新」查询上游版本':'每 5 秒刷新' }}</footer>
+        <footer v-if="!panel.error">{{ toolsVisible?'本地状态刷新于':'最近更新' }} {{ panel.updated }}　·　{{ toolsVisible?'点击「检查全部更新」查询上游版本':'每 5 秒刷新' }}</footer>
       </template>
-      <p v-else-if="!panel.error && !panel.device" role="status">正在连接管理服务…</p>
+      <p v-else-if="!panel.error && !panel.management" role="status">正在连接管理服务…</p>
       <small class="mobile-credit">{{credit}} · <a :href="repository" target="_blank" rel="noopener noreferrer">GitHub ↗</a></small>
     </div>
   </main>

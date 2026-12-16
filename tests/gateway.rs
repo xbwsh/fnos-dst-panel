@@ -567,8 +567,25 @@ echo "Success. Downloaded item $7 to mock"
         std::fs::write(&script, backup).unwrap();
         println!("WORKSHOP_OK");
         let fixture = std::path::Path::new("/jit-fixture.zip");
+        let engine_body = |op: &str| {
+            let mut body = format!("engine\n{op}");
+            if matches!(op.rsplit('\n').next(), Some("install" | "import")) {
+                let data = request(rooms, admin, 200);
+                let key = if op.starts_with("starvejit\n") {
+                    "\"starEngine\":{"
+                } else {
+                    "\"engine\":{"
+                };
+                let info = data.split_once(key).unwrap().1.split('}').next().unwrap();
+                for field in ["\"version\":\"", "\"sha256\":\""] {
+                    body.push('\n');
+                    body.push_str(info.split_once(field).unwrap().1.split('"').next().unwrap());
+                }
+            }
+            body
+        };
         let engine = |op: &str| {
-            store(&format!("engine\n{op}"), 200);
+            store(&engine_body(op), 200);
             for _ in 0..700 {
                 let data = request(rooms, admin, 200);
                 if data
@@ -596,6 +613,9 @@ echo "Success. Downloaded item $7 to mock"
                 let target = base.join("steam-import/linux_Mod.zip");
                 std::fs::create_dir_all(target.parent().unwrap()).unwrap();
                 std::fs::copy(fixture, &target).unwrap();
+                store("engine\nimport", 409);
+                store(&format!("engine\nimport\n3.4.3\n{}", "0".repeat(64)), 409);
+                assert!(target.exists());
                 let result = engine("import");
                 assert!(result.contains("\"installed\":\"3.4.3\""), "{result}");
                 assert!(engine("check").contains("检查通过"));
@@ -612,15 +632,54 @@ echo "Success. Downloaded item $7 to mock"
                 assert!(engine("auto-on").contains("\"autoUpdate\":true"));
                 assert!(engine("auto-off").contains("\"autoUpdate\":false"));
                 if std::path::Path::new("/jit-next.json").exists() {
+                    let old_confirmation = engine_body("install");
                     let lock = std::fs::File::open(base.join("steam.lock")).unwrap();
                     lock.lock_shared().unwrap();
                     let status = engine("refresh");
                     assert!(status.contains("\"updateAvailable\":true"), "{status}");
                     assert!(status.contains("\"version\":\"3.4.4\""));
-                    engine("auto-on");
-                    store("engine\nautomatic", 409);
+                    store(&engine_body("install"), 409);
                     drop(lock);
-                    let updated = engine("automatic");
+                    assert!(store(&old_confirmation, 409).contains("重新确认"));
+                    store("engine\nautomatic", 409);
+                    println!("JIT_TARGET_OK");
+                    let mut previous = "stale".to_owned();
+                    for _ in 0..2 {
+                        std::fs::write("/tmp/slow-curl", "1").unwrap();
+                        store(&engine_body("install"), 200);
+                        for _ in 0..80 {
+                            if std::path::Path::new("/tmp/slow.pid").exists() {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                        assert!(std::path::Path::new("/tmp/slow.pid").exists());
+                        let data = request(rooms, admin, 200);
+                        let current = data
+                            .split_once("\"engine\":{")
+                            .unwrap()
+                            .1
+                            .split_once("\"control\":{\"id\":\"")
+                            .unwrap()
+                            .1
+                            .split('"')
+                            .next()
+                            .unwrap();
+                        assert!(current.starts_with("jit-"));
+                        store("engine\ncancel", 409);
+                        store(&format!("engine\ncancel\n{previous}"), 409);
+                        let stopped = engine(&format!("cancel\n{current}"));
+                        assert!(
+                            stopped.contains("已取消，原引擎保持不变")
+                                && stopped.contains("\"installed\":\"3.4.3\"")
+                        );
+                        store(&format!("engine\ncancel\n{current}"), 409);
+                        std::fs::remove_file("/tmp/slow-curl").unwrap();
+                        std::fs::remove_file("/tmp/slow.pid").unwrap();
+                        previous = current.to_owned();
+                    }
+                    println!("JIT_CANCEL_OK");
+                    let updated = engine("install");
                     assert!(updated.contains("\"installed\":\"3.4.4\""), "{updated}");
                     assert!(updated.contains("\"updateAvailable\":false"));
                     println!("JIT_UPDATE_OK");

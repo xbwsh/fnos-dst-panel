@@ -1,16 +1,26 @@
 // Test the embedded page against deterministic gateway responses without a browser.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import vm from 'node:vm'
+import {createRequire} from 'node:module'
+import {fileURLToPath,pathToFileURL} from 'node:url'
+const frontend=createRequire(new URL('../frontend/package.json',import.meta.url))
+const {createServer}=await import(pathToFileURL(frontend.resolve('vite')))
+const server=await createServer({
+  root:fileURLToPath(new URL('../frontend/',import.meta.url)),configFile:false,appType:'custom',
+  server:{middlewareMode:true,watch:null,hmr:false},optimizeDeps:{noDiscovery:true}
+})
+// Load the real module and its TS imports. Drive private state through the
+// exported controller and the same form events as the embedded panel.
+const {bindControls}=await server.ssrLoadModule('/src/management/controls.js').finally(()=>server.close())
 const html=readFileSync(new URL('../frontend/src/management/controls.html', import.meta.url),'utf8')
 const ids=[...html.matchAll(/\sid="([^"]+)"/g)].map(m=>m[1])
 assert.equal(ids.length,new Set(ids).size,'Duplicate HTML id')
-const make = () => ({children:[],setAttribute(k,v){this[k]=v},focus(){},removeAttribute(k){delete this[k]},replaceChildren(...values){this.children=values},append(el){this.children.push(el)},get lastChild(){return this.children.at(-1)}})
+const make = () => ({value:'',hidden:false,showModal(){this.open=true},close(){this.open=false;this.onclose?.()},children:[],setAttribute(k,v){this[k]=v},focus(){},removeAttribute(k){delete this[k]},replaceChildren(...values){this.children=values},append(el){this.children.push(el)},get lastChild(){return this.children.at(-1)}})
 const nodes=Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],make()]))
 const calls=[]
 let poll
 let response={installed:false,missing:'',ld32:true,status:'',logs:[]}
-const context=vm.createContext({
+const context={
   document:{getElementById:id=>nodes[id],createElement:make,addEventListener(){}},
   window:{
     scrollTo(){},addEventListener(){},
@@ -20,13 +30,17 @@ const context=vm.createContext({
     calls.push([url,opts])
     return {status:200,ok:true,headers:{get:()=> 'application/json'},json:async()=>response}
   }
-})
-context.root=context.document
-context.refresh=()=>{}
-context.showEditor=active=>nodes.editor.hidden=!active
-context.catalogText=readFileSync(new URL('../web/world.tsv',import.meta.url),'utf8')
-vm.runInContext(readFileSync(new URL('../frontend/src/management/controls.js',import.meta.url),'utf8').split('\n').slice(1).join('\n').split(' return {sync,editRoom')[0],context)
-await vm.runInContext('loadSteam()',context)
+}
+Object.assign(globalThis,context)
+let passwordReader=async()=>{throw Error('offline')}
+let confirm=async()=>true
+nodes.toolsPage.hidden=true
+nodes.editor.hidden=true
+const catalogText=readFileSync(new URL('../web/world.tsv',import.meta.url),'utf8')
+const controls=bindControls(context.document,catalogText,active=>{nodes.editor.hidden=!active},()=>{},
+  (...args)=>confirm(...args),(...args)=>passwordReader(...args))
+const settle=()=>new Promise(resolve=>setImmediate(resolve))
+await controls.loadSteam()
 assert.equal(nodes.install.disabled,false)
 response.status='running:download'
 response.bytes=1048576
@@ -56,7 +70,7 @@ assert.equal(nodes.steamCancel.hidden,true)
 assert.equal(nodes.install.disabled,false)
 assert.match(nodes.activity.textContent,/已取消/)
 response={...response,status:'running:bootstrap',logs:['1234 [ 65%] Downloading update (28,077 of 42,739 KB)...']}
-await vm.runInContext('loadSteam()',context)
+await controls.loadSteam()
 assert.equal(nodes.progress.value,65)
 assert.match(nodes.activity.textContent,/28,077 KB/)
 response={...response,status:'ok',installed:true,version:'1234'}
@@ -102,21 +116,21 @@ nodes.region.value='auto'
 await nodes.repair.onclick()
 assert.equal(calls.findLast(([url])=>url.endsWith('/game/validate'))[1].headers['X-DST-Region'],'auto')
 response.missing='curl'
-await vm.runInContext('loadSteam()',context)
+await controls.loadSteam()
 assert.equal(nodes.install.disabled,true)
 for(const id of ['globalDialog'])Object.assign(nodes[id],{showModal(){},close(){this.onclose()}})
 nodes.globalForm.reset=()=>{nodes.globalValue.value=''}
 nodes.roomForm.reset=()=>{nodes.roomPass.value=nodes.roomToken.value=''}
 response={rooms:[],globalRev:''}
-await vm.runInContext('loadRooms()',context)
-vm.runInContext('manageToken()',context)
+controls.sync(response)
+controls.manageToken()
 assert.equal(nodes.tokenGuide.open,true)
 nodes.globalValue.value=' demo-token '
 response.globalRev='revision1'
 await nodes.globalForm.onsubmit({preventDefault(){}})
 assert.equal(calls.at(-1)[1].body,'global\n\nset\ndemo-token')
 assert.equal(nodes.globalValue.value,'')
-vm.runInContext('editRoom(null)',context)
+controls.editRoom(null)
 assert.equal(nodes.tokenMode.value,'global')
 assert.equal(nodes.optionJit.disabled,true)
 assert.equal(nodes.runtimeEngine.value,'lua')
@@ -126,26 +140,26 @@ nodes.autoRestart.checked=true
 await nodes.roomForm.onsubmit({preventDefault(){}})
 assert.ok(calls.at(-1)[1].body.startsWith('auto\n0\n'))
 assert.equal(calls.at(-1)[1].body.split('\n').slice(-2).join('\n'),'global\n')
-vm.runInContext('editRoom({id:1,rev:"abc",name:"旧房间",token:true,shared:false})',context)
+controls.editRoom({id:1,rev:"abc",name:"旧房间",token:true,shared:false})
 assert.equal(nodes.tokenMode.value,'own')
 await nodes.roomForm.onsubmit({preventDefault(){}})
 assert.equal(calls.at(-1)[1].body.split('\n').slice(-2).join('\n'),'keep\n')
 console.log('Token UI OK')
-const editLocked=()=>vm.runInContext('editRoom({id:1,rev:"abc",name:"有密码",locked:true})',context)
-context.readRoomPassword=async()=>{throw Error('offline')}
+const editLocked=()=>controls.editRoom({id:1,rev:"abc",name:"有密码",locked:true})
+passwordReader=async()=>{throw Error('offline')}
 editLocked()
 await Promise.resolve()
 const beforeFailure=calls.length
 await nodes.roomForm.onsubmit({preventDefault(){}})
 assert.equal(calls.length,beforeFailure)
 assert.equal(nodes.saveRoom.disabled,true)
-context.readRoomPassword=async()=>'old'
+passwordReader=async()=>'old'
 editLocked()
 await new Promise(resolve=>setImmediate(resolve))
 assert.equal(nodes.roomPass.value,'old')
 nodes.passEye.onclick()
 assert.equal(nodes.roomPass.type,'password')
-vm.runInContext('closeEditor()',context)
+controls.closeEditor()
 assert.equal(nodes.roomPass.value,'')
 editLocked()
 await new Promise(resolve=>setImmediate(resolve))
@@ -157,8 +171,8 @@ assert.deepEqual(calls.at(-1)[1].body.split('\n').slice(-4,-2),['clear',''])
 console.log('Password UI OK')
 response.starEngine={checkedAt:Date.now()/1000,version:'1.2.2',installed:'1.2.2',busy:false}
 response.engine={version:'3.4.3',installed:'3.4.3',busy:false}
-await vm.runInContext("loadRooms()",context)
-vm.runInContext('editRoom(null)',context)
+controls.sync(response)
+controls.editRoom(null)
 assert.equal(nodes.runtimeEngine.value,'lua')
 assert.equal(nodes.optionJit.disabled,false)
 nodes.runtimeEngine.value='jit'
@@ -178,7 +192,7 @@ nodes.runtimeEngine.onchange()
 nodes.jitFallback.checked=false
 await nodes.roomForm.onsubmit({preventDefault(){}})
 assert.ok(calls.at(-1)[1].body.startsWith('strict\n0\n'))
-vm.runInContext('editRoom({id:1,rev:"abc",name:"已有房间",jit:true,fallback:false,jitOptions:"00101"})',context)
+controls.editRoom({id:1,rev:"abc",name:"已有房间",jit:true,fallback:false,jitOptions:"00101"})
 assert.equal(nodes.runtimeEngine.value,'jit')
 assert.equal(nodes.jitFallback.checked,false)
 assert.equal(nodes.jitCompile,undefined)
@@ -191,15 +205,16 @@ assert.ok(calls.at(-1)[1].body.startsWith('1\nabc\n'))
 console.log('Engine UI OK')
 const room={id:1,rev:'abc',phase:'running',name:'松林小屋',token:true}
 response={rooms:[room],globalRev:'revision1'}
-context.requestConfirm=async()=>true
-context.room=room
 response={logs:['Master · ready','Caves · ready'],phase:'running'}
-assert.deepEqual((await vm.runInContext("runtimeRequest(room,'logs')",context)).logs,response.logs)
+controls.viewLog(room)
+await settle()
+assert.equal(nodes.output.textContent,response.logs.join('\n'))
+nodes.closeLive.onclick()
 assert.equal(calls.at(-1)[1].body,'runtime\n1\nabc\nlogs')
 console.log('Room controls OK')
 Object.assign(nodes.monitor,{showModal(){this.open=true},close(){this.open=false;this.onclose()}})
 response={complete:true,roster:[{id:'KU_demo',world:'Master',role:'wilson',name:'松果'}],shards:[{world:'Master',cpu:23.4,rss:4096,fresh:true}]}
-vm.runInContext('viewMonitor(room)',context)
+controls.viewMonitor(room)
 await new Promise(resolve=>setImmediate(resolve))
 assert.equal(nodes.monitor.open,true)
 assert.match(nodes.shards.children[0].textContent,/23.4%.*4 MiB/)
@@ -208,13 +223,13 @@ assert.equal(calls.at(-1)[1].body,'runtime\n1\nabc\nplayers')
 nodes.closeMonitor.onclick()
 assert.equal(nodes.roster.children.length,0)
 console.log('Player monitor OK')
-const run=src=>vm.runInContext(src,context)
-run("modLibrary=[{id:'1',requires:['2','3']},{id:'2',requires:['3'],ready:true},{id:'3',ready:true}];modSelection={M:new Set(['1']),C:new Set(['2'])}")
-assert.equal(run("missingMods().map(m=>m.side+m.id).join(',')"),'M2,M3,C3')
-assert.throws(()=>run('modsPrefix()'),/补齐前置/)
-run("modLibrary=[];modSelection={M:new Set(),C:new Set()}")
+controls.sync({rooms:[room],workshop:{items:[{id:'1',requires:['2','3']},{id:'2',requires:['3'],ready:true},{id:'3',ready:true}]}})
+controls.editRoom({...room,phase:'',caves:true,modsM:['1'],modsC:['2']})
+await nodes.roomForm.onsubmit({preventDefault(){}})
+assert.match(nodes.formError.textContent,/补齐前置/)
 console.log('Workshop dependencies OK')
-run("editRoom({...room,phase:'',lockM:true,caves:true,worldM:'world_size=huge'})")
+const worldRoom={...room,phase:'',lockM:true,caves:true,worldM:'world_size=huge'}
+controls.editRoom(worldRoom)
 nodes.tabM.onclick()
 assert.equal(nodes.worldJumps.children[0].textContent,'全局')
 assert.equal(nodes.worldGrid.children[1].title,'specialevent')
@@ -238,16 +253,21 @@ prev.onclick()
 assert.equal(quake.value,'always')
 quake.value='never'
 quake.onchange()
-assert.equal(run('worldPrefix()'),'world\nworld_size=huge\nearthquakes=never\n')
-assert.throws(()=>run("importWorld({version:1,Master:{},Caves:{}})"),/存档/)
-assert.throws(()=>run("importWorld({version:1,Master:{day:'xxx'},Caves:{}})"),/取值/)
-run("importWorld({version:1,Master:{world_size:'huge'},Caves:{}})")
-assert.equal(nodes.worldGrid.children.length,2)
-assert.equal(run("phaseText('')"),'已关闭')
+const uploadWorld=Master=>nodes.worldFile.onchange({target:{files:[{size:100,text:async()=>JSON.stringify({version:1,Master,Caves:{}})}]}})
+await uploadWorld({})
+assert.match(nodes.worldFeedback.textContent,/存档/)
+await uploadWorld({day:'xxx'})
+assert.match(nodes.worldFeedback.textContent,/取值/)
+response={rooms:[room],nextPort:10999}
+await nodes.roomForm.onsubmit({preventDefault(){}})
+assert(calls.at(-1)[1].body.startsWith('world\nworld_size=huge\nearthquakes=never\n'))
+controls.editRoom(worldRoom)
+await uploadWorld({world_size:'huge'})
+assert.doesNotMatch(nodes.worldFeedback.textContent,/取值/)
 Object.assign(nodes.deleteRoom,{showModal(){this.open=true},close(){this.open=false;this.onclose()}})
-run("askDelete(room)")
+controls.askDelete(room)
 assert.ok(!nodes.deleteRoom.open)
-run("askDelete({...room,phase:'',port:10999})")
+controls.askDelete({...room,phase:'',port:10999})
 nodes.deleteName.value='错误'
 nodes.deleteName.oninput()
 assert.equal(nodes.deleteConfirm.disabled,true)
@@ -258,7 +278,7 @@ response={rooms:[],globalRev:'',nextPort:10999}
 await nodes.deleteForm.onsubmit({preventDefault(){}})
 assert.equal(calls.findLast(([url,o])=>url.endsWith('rooms')&&o.method==='POST')[1].body,'delete\n1\nabc\n松林小屋')
 assert.equal(nodes.deleteRoom.open,false)
-run('editRoom(null)')
+controls.editRoom(null)
 assert.match(nodes.portNote.textContent,/10999.*11000/)
 nodes.roomName.value='未保存的房间'
 nodes.roomDesc.value='未保存的描述'
@@ -275,9 +295,11 @@ assert.equal(nodes.editor.hidden,true)
 console.log('Delete, ports and tab switching OK')
 const now=Math.floor(Date.now()/1000)
 const data={installed:true,version:'1234',status:'ok',logs:[],ld32:true,game:{ready:true,version:'777',build:'98',task:'ok',logs:[]},updates:{game:103,steam:1234,checkedAt:now}}
-context.data=data
-run('renderSteam(data)')
-run('engines.jit.draw({installed:"3.4.3",version:"3.5.0",checkedAt:data.updates.checkedAt,updateAvailable:true})')
+response=data
+await controls.loadSteam()
+const jit={installed:'3.4.3',version:'3.5.0',sha256:'a'.repeat(64),checkedAt:now,updateAvailable:true}
+const draw=engine=>controls.sync({rooms:[],engine})
+draw(jit)
 assert.equal(nodes.updateSummary.textContent,'2 项可更新')
 assert.equal(nodes.gameBadge.textContent,'有更新')
 assert.equal(nodes.badge.textContent,'已是最新')
@@ -287,34 +309,58 @@ assert.equal(nodes.gameInstall.textContent,'立即更新')
 data.updates.busy=true
 data.updates.steamBusy=false
 data.updates.gameBusy=true
-run('renderSteam(data)')
+await controls.loadSteam()
 assert.equal(nodes.gameBadge.textContent,'检查中')
 assert.equal(nodes.badge.textContent,'已是最新')
 assert.equal(nodes.gameRefresh.disabled,true)
 data.updates.busy=data.updates.gameBusy=false
-run('engines.jit.draw({...engines.jit.data,busy:true,checking:true})')
+draw({...jit,busy:true,checking:true})
 assert.equal(nodes.jitBadge.textContent,'检查中')
 assert.equal(nodes.jitRefresh.textContent,'检查中…')
 data.updates.gameFailedAt=now
-run('renderSteam(data)')
+await controls.loadSteam()
 assert.equal(nodes.gameBadge.textContent,'检查失败')
 assert.equal(nodes.gameRemote.textContent,'103')
 assert.match(nodes.gameStamp.textContent,/上次成功/)
-assert.equal(run('dueForCheck(data)'),'')
+async function checkScope(expected){
+  nodes.toolsPage.hidden=false
+  const before=calls.length
+  await controls.openTools()
+  const scan=calls.slice(before).find(([url])=>url.endsWith('/scan'))
+  assert.equal(scan?.[1].headers['X-DST-Component']||'',expected)
+  nodes.toolsPage.hidden=true
+}
+await checkScope('')
 delete data.updates.gameFailedAt
 data.updates.gameAt=now-90000
-assert.equal(run('dueForCheck(data)'),'game')
+await checkScope('game')
 data.updates.steamAt=0
-assert.equal(run('dueForCheck(data)'),'all')
+await checkScope('all')
 delete data.updates.gameAt
 delete data.updates.steamAt
 data.updates.game=null
-run('renderSteam(data)')
+await controls.loadSteam()
 assert.equal(nodes.gameBadge.textContent,'检查失败')
 data.updates.checkedAt-=90000
-run('renderSteam(data)')
+await controls.loadSteam()
 assert.equal(nodes.badge.textContent,'需重新检查')
-context.fetch=async()=>({status:403})
-await vm.runInContext('loadSteam()',context)
+draw(jit)
+confirm=async()=>{draw({...jit,sha256:'b'.repeat(64)});return true}
+const count=calls.length
+await nodes.jitInstall.onclick()
+assert.equal(calls.length,count)
+assert.match(nodes.jitMsg.textContent,/重新确认/)
+confirm=async()=>true
+draw(jit)
+response={rooms:[],engine:jit}
+await nodes.jitInstall.onclick()
+assert.equal(calls.at(-1)[1].body,'engine\ninstall\n3.5.0\n'+jit.sha256)
+draw({...jit,busy:true,control:{id:'jit-1',canCancel:true}})
+await nodes.jitCancel.onclick()
+assert.equal(calls.at(-1)[1].body,'engine\ncancel\njit-1')
+draw({...jit,busy:true,control:{id:'jit-2',canCancel:false}})
+assert.equal(nodes.jitCancel.disabled,true)
+globalThis.fetch=async()=>({status:403})
+await controls.loadSteam()
 assert.equal(nodes.steam.hidden,true)
 console.log('SteamCMD UI OK')

@@ -28,13 +28,15 @@ python3 scripts/build.py
 python3 scripts/verify.py dist/dstpanel.fpk
 ~~~
 
-前端改动请参阅[设计规范](docs/Design.md)。运行下列命令进行基本检查。
+前端改动请参阅[设计规范](docs/Design.md)。在干净源码目录执行以下检查，无需安装 fnpack。模组库测试需要 Node.js 22.18 或更新版本。持续集成使用 Node.js 24，在 Git 导出的源码包中执行同一组检查。
 
 ~~~sh
+npm --prefix frontend ci
 npm --prefix frontend run build
 node tests/steam-ui.mjs
 node tests/performance.mjs
-cargo test --workspace --locked --target x86_64-unknown-linux-musl
+node tests/mod-library.mjs
+cargo test --workspace --locked --target x86_64-unknown-linux-musl -- --test-threads=1
 ~~~
 
 ## 组件与致谢
