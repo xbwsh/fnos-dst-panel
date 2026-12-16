@@ -290,7 +290,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.12.1.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.12.2.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -373,7 +373,7 @@ async function test(browser){
    assert.ok(layout.columns>=min&&layout.width<400)
    if(width===1920){
      await page.locator('.worldCard img').first().evaluate(img=>img.decode())
-     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.12.1.png'})
+     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.12.2.png'})
      await page.locator('#worldSearch').fill('season_start')
      await page.locator('#generation').click()
      await page.locator('#worldSearch').fill('season_start')
@@ -433,7 +433,7 @@ async function test(browser){
    assert.ok(await page.locator('#starPanel').evaluate(el=>el.scrollWidth<=el.clientWidth))
    const card=page.locator('#jitPanel')
    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
-   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.12.1-'+width+'.png'})
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.12.2-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
@@ -568,7 +568,7 @@ async function test(browser){
  await page.locator('.shell:not(.dark)').waitFor()
  await page.waitForTimeout(350)
  await checkFixedHeader()
- if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.12.1.png',fullPage:true})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.12.2.png',fullPage:true})
  for(const n of ['5','15','30','60'])await pick('趋势时间范围','最近 '+n+' 分钟')
  for(const i of ['CPU 趋势','内存趋势','模拟速度趋势','实体趋势','玩家趋势'])await pick('趋势指标',i)
  await page.getByText('玩家峰值 2 人').waitFor()
@@ -705,10 +705,33 @@ async function test(browser){
  await click('检测 NAS 网络')
  await page.getByText(/DNS 域名解析失败/).waitFor()
  await page.getByText(/优选直连/).waitFor()
+ const settings=page.locator('.network .settings')
+ const removeKey=settings.getByRole('checkbox',{name:'移除已保存的密钥'})
+ const apiKey=settings.locator('input[type="password"]')
+ await removeKey.click()
+ assert(await apiKey.isDisabled())
+ assert(await settings.getByText('待移除',{exact:true}).isVisible())
+ await removeKey.click()
+ await apiKey.fill('replacement')
+ await removeKey.dispatchEvent('click')
+ assert.equal(await removeKey.getAttribute('aria-checked'),'false')
+ assert.equal(await apiKey.inputValue(),'replacement')
+ await apiKey.fill('')
+ const proxy=settings.locator('input[placeholder*="socks5h"]')
+ await proxy.fill('http://localhost:8080')
+ assert(await settings.getByText('由代理解析域名').isVisible())
+ await proxy.fill('')
  for(const width of [390,1280,1920,3840]){
    await page.setViewportSize({width,height:820})
    assert(await page.locator('.network').evaluate(e=>e.scrollWidth<=e.clientWidth+1))
-   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.12.1.png'})
+   const groups=await settings.locator('section').evaluateAll(nodes=>nodes.map(e=>e.getBoundingClientRect().top))
+   assert.equal(groups[0]===groups[1],width>=1280)
+   if(process.env.NET_PREVIEW&&width<=1280){
+     await proxy.blur()
+     await page.setViewportSize({width,height:width===390?1700:1080})
+     await settings.screenshot({path:'dist/network-'+width+'.png'})
+   }
+   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.12.2.png'})
  }
  await page.setViewportSize({width:390,height:820})
  await page.emulateMedia({colorScheme:'dark'})
@@ -737,7 +760,7 @@ async function test(browser){
  assert(await page.locator('.workshop').first().evaluate(e=>e.scrollWidth<=e.clientWidth+1))
  if(process.env.MOD_PREVIEW){
    await page.waitForTimeout(450)
-   await page.screenshot({path:'dist/mods-0.12.1.png'})
+   await page.screenshot({path:'dist/mods-0.12.2.png'})
  }
  await page.locator('.catalog-open').click()
  await profile.getByText('98.0%',{exact:true}).waitFor()
