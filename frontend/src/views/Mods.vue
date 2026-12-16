@@ -5,8 +5,9 @@ const coverCache=new Map<string,{url:string,expires:number}>()
 
 <script setup lang="ts">
 import {computed,inject,ref,onBeforeUnmount,watch} from 'vue'
-import {useRouter} from 'vue-router'
-import {NSelect,NButton,NInput} from 'naive-ui'
+import ModDetail from './ModDetail.vue'
+import {useRoute,useRouter} from 'vue-router'
+import {NTabs,NTab,NSelect,NButton,NInput} from 'naive-ui'
 import {Download,Puzzle} from '@lucide/vue'
 import {controlsKey} from '../management/context'
 import {usePanel} from '../stores/panel'
@@ -25,7 +26,21 @@ function configure(){
   controls.openMods(target.value)
   router.push('/')
 }
-const libraryError=ref(false)
+const route=useRoute()
+const tab=ref(route.query.tab==='library'?'library':'workshop')
+const detailId=ref('')
+watch(()=>route.query.tab,value=>{tab.value=value==='library'?'library':'workshop'})
+function locate(id:string){
+  detailId.value=''
+  search.value=id
+  tab.value='library'
+}
+function download(id:string){
+  detailId.value=''
+  void run('add',id)
+}
+const localDetail=computed(()=>library.value.items.find(m=>m.id===detailId.value))
+const remoteDetail=computed(()=>results.value.find(m=>m.id===detailId.value)??records.value[detailId.value])
 const search=ref(''),error=ref(''),busy=ref(false)
 const library=computed<Workshop>(()=>panel.management?.workshop??{steam:false,items:[],job:null})
 const job=computed(()=>library.value.job)
@@ -129,7 +144,7 @@ watch(()=>library.value.items.map(m=>m.id).join(','),(_,previous)=>{
 },{immediate:true})
 async function browse(n=1){
   if(loading.value)return
-  loading.value=true;libraryError.value=false;error.value='';summary.value=''
+  loading.value=true;error.value='';summary.value=''
   if(n===1)query.value=term.value.trim()
   try{
     const id=parseId(query.value)
@@ -142,7 +157,7 @@ async function browse(n=1){
   finally{loading.value=false}
 }
 async function scan(){
-  checking.value=true;libraryError.value=true;error.value='';checked.value=false
+  checking.value=true;error.value='';checked.value=false
   const ids=library.value.items.filter(m=>!m.client).map(m=>m.id)
   for(const id of ids)delete records.value[id]
   try{
@@ -194,7 +209,7 @@ async function review(id:string,mode:'add'|'repair'|'update'){
 }
 async function update(ids:string[]){
   if(locked.value||updating.value||!await controls.requestConfirm('更新 '+ids.length+' 个模组','请先停止所有房间并备份存档。新文件将供所有引用房间使用，请确认信任模组作者。离开页面会停止排队。','开始更新'))return
-  updating.value=true;libraryError.value=true;stop.value=false;error.value=''
+  updating.value=true;stop.value=false;error.value=''
   try{
     for(const id of ids){
       if(stop.value||gone)break
@@ -226,7 +241,6 @@ function parseId(raw:string){
 async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
   if(busy.value)return
   error.value=''
-  libraryError.value=action==='remove'||action==='repair'
   busy.value=true
   try{
     if(action==='cancel'){
@@ -242,7 +256,6 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
         await postRoom('workshop\nremove\n'+id)
       }else{
         if(!await review(id,action))return
-        if(action==='add')search.value=''
       }
     }
     await panel.refresh()
@@ -252,9 +265,33 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
 </script>
 
 <template>
-  <article class="workshop">
+  <NTabs v-model:value="tab" class="mod-tabs" type="line" aria-label="模组管理">
+    <NTab name="workshop">创意工坊</NTab>
+    <NTab name="library">模组库 · {{library.items.length}}</NTab>
+  </NTabs>
+  <ModDetail v-if="detailId" :key="detailId" :id="detailId" :name="localDetail?.name||remoteDetail?.name||'工坊模组 '+detailId"
+    :image="covers[detailId]||remoteDetail?.image" :author="remoteDetail?.author" :description="remoteDetail?.description"
+    :legacy="remoteDetail?.legacy" :locked="locked||updating||clientOnly(detailId)" :library="library" :query="queryWorkshop"
+    @close="detailId=''" @locate="locate" @download="download"/>
+  <div v-if="job||error||planning||notice" class="feedback">
+    <div v-if="job" class="task" role="status" :class="{warn:job.stage==='failed'}">
+      <div class="flex flex-wrap justify-between items-center gap-2">
+        <span><template v-if="job.count>1">{{job.position}} / {{job.count}} · </template>{{job.id}} · {{job.message}} <template v-if="job.stage==='running'"> · {{job.elapsed}} 秒</template></span>
+        <NButton v-if="job.control" size="small" :disabled="busy||!job.control.canCancel" @click="run('cancel',job.control.id)">{{job.control.cancelling?'正在取消':'取消下载'}}</NButton>
+        <NButton v-else-if="(job.stage==='failed'||job.stage==='cancelled')&&!clientOnly(job.id)&&!job.message.includes('仅供客户端')" size="small" :disabled="locked" @click="job.update?update([job.rootId]):run(installed(job.rootId)?'repair':'add',job.rootId)">重新下载</NButton>
+      </div>
+      <template v-if="job.stage==='running'">
+        <small v-if="job.bytes">已写入 {{size(job.bytes)}} <template v-if="total"> / {{size(total)}} · 约 {{Math.min(99,Math.floor(job.bytes*100/total))}}%</template></small>
+        <progress :value="total?Math.min(job.bytes,total):undefined" :max="total||1" aria-label="正在下载"/>
+      </template>
+    </div>
+    <p v-if="planning" role="status">正在检查 {{label(planning)}} 的前置模组…</p>
+    <p v-if="notice" role="status">{{notice}}</p>
+    <p v-if="error" role="alert" class="warn">{{error}}</p>
+  </div>
+  <article v-show="tab==='workshop'" class="workshop">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <h2>创意工坊</h2>
+      <h2>发现模组</h2>
       <RouterLink to="/network">网络设置与诊断</RouterLink>
     </div>
     <p v-if="hasKey===false">按名称搜索或查看排行，请先<RouterLink to="/network">配置 Steam Web API Key</RouterLink>。也可以直接输入工坊 ID 或物品链接。</p>
@@ -269,20 +306,7 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
     <small v-if="loading" role="status">正在连接 Steam，遇到网络故障会自动重试…</small>
     <small v-else-if="summary">{{summary}}</small>
     <p v-if="panel.management&&!library.steam">需要先到 <RouterLink to="/tools">安装与更新</RouterLink> 安装 SteamCMD。</p>
-    <p v-else>下载前会检查 Steam 声明的前置模组，过滤仅客户端模组。已有模组可在下方检查前置。</p>
-    <p v-if="planning&&!installed(planning)" role="status">正在检查 {{label(planning)}} 的前置模组…</p>
-    <div v-if="job" class="task" role="status" :class="{warn:job.stage==='failed'}">
-      <div class="flex flex-wrap justify-between items-center gap-2">
-        <span><template v-if="job.count>1">{{job.position}} / {{job.count}} · </template>{{job.id}} · {{job.message}} <template v-if="job.stage==='running'"> · {{job.elapsed}} 秒</template></span>
-        <NButton v-if="job.control" size="small" :disabled="busy||!job.control.canCancel" @click="run('cancel',job.control.id)">{{job.control.cancelling?'正在取消':'取消下载'}}</NButton>
-        <NButton v-else-if="(job.stage==='failed'||job.stage==='cancelled')&&!clientOnly(job.id)&&!job.message.includes('仅供客户端')" size="small" :disabled="locked" @click="job.update?update([job.rootId]):run(installed(job.rootId)?'repair':'add',job.rootId)">重新下载</NButton>
-      </div>
-      <template v-if="job.stage==='running'">
-        <small v-if="job.bytes">已写入 {{size(job.bytes)}} <template v-if="total"> / {{size(total)}} · 约 {{Math.min(99,Math.floor(job.bytes*100/total))}}%</template></small>
-        <progress :value="total?Math.min(job.bytes,total):undefined" :max="total||1" aria-label="正在下载"/>
-      </template>
-    </div>
-    <div v-if="error&&!libraryError" class="warn" role="alert">{{error}}</div>
+    <p v-else>下载前会检查 Steam 声明的前置模组，过滤仅客户端模组。点击封面或名称查看详情。</p>
     <template v-if="page">
       <div class="flex items-center flex-wrap gap-3">
         <NButton size="small" :disabled="loading||page<=1" @click="browse(page-1)">上一页</NButton>
@@ -293,8 +317,10 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
       <p v-if="!results.length">没有找到匹配的饥荒联机版模组。</p>
       <div class="catalog">
         <section v-for="m in results" :key="m.id">
-          <img v-if="m.image" :src="m.image" alt="" loading="lazy" referrerpolicy="no-referrer" @error="($event.target as HTMLImageElement).hidden=true"/>
-          <div class="workshop-title"><strong>{{m.name}}</strong><small>{{m.author||m.id}}</small></div>
+          <button type="button" class="catalog-open" @click="detailId=m.id">
+            <img v-if="m.image" :src="m.image" alt="" loading="lazy" referrerpolicy="no-referrer" @error="($event.target as HTMLImageElement).hidden=true"/>
+            <span><strong>{{m.name||m.id}}</strong><small>{{m.author||m.id}}</small></span>
+          </button>
           <p :title="m.description">{{m.description}}</p>
           <div class="flex items-center justify-between gap-2">
             <small>{{size(m.bytes)}} · {{new Date(m.updated*1000).toLocaleDateString()}}</small>
@@ -304,9 +330,9 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
       </div>
     </template>
   </article>
-  <article class="workshop mod-library">
+  <article v-show="tab==='library'" class="workshop mod-library">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <h2>模组库 · {{library.items.length}}</h2>
+      <h2>已安装模组</h2>
       <NButton v-if="library.items.length" :loading="checking" :disabled="locked||updating" @click="scan">检查更新</NButton>
       <NButton v-if="pending.length" type="primary" :disabled="locked||checking||updating" @click="update(pending.map(m=>m.id))">更新全部 · {{pending.length}}</NButton>
       <NInput v-if="library.items.length" v-model:value="search" class="filter-mods" placeholder="搜索名称、作者或 ID" clearable/>
@@ -316,19 +342,16 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
         :options="panel.rooms.map(r=>({value:r.id,label:r.name+(r.phase&&r.phase!=='failed'?' · 请先停服':''),disabled:!!r.phase&&r.phase!=='failed'}))"/>
       <NButton type="primary" :disabled="!draft&&!target" @click="configure">{{draft?'继续配置房间模组':'配置房间模组'}}</NButton>
     </div>
-    <p v-if="planning&&installed(planning)" role="status">正在检查 {{label(planning)}} 的前置模组…</p>
-    <p v-if="notice" role="status">{{notice}}</p>
-    <p v-if="error&&libraryError" role="alert" class="warn">{{error}}</p>
     <p v-if="!rows.length">{{library.items.length?'没有匹配的模组':'模组库为空，添加后可在多个房间共用。'}}</p>
     <div v-for="item in rows" :key="item.id" class="mod-row">
       <div class="mod-identity">
-        <span class="mod-cover" aria-hidden="true">
+        <button type="button" class="mod-cover" :aria-label="'查看模组详情 '+item.id" @click="detailId=item.id">
           <img v-if="covers[item.id]" :key="covers[item.id]" :src="covers[item.id]" alt="" width="72" height="72"
             loading="lazy" decoding="async" referrerpolicy="no-referrer" @error="coverFailed(item.id)"/>
           <Puzzle v-else :size="26" :stroke-width="1.6"/>
-        </span>
+        </button>
         <div>
-          <strong>{{item.name||records[item.id]?.name||'工坊模组 '+item.id}}</strong>
+          <button type="button" class="mod-name" @click="detailId=item.id"><strong>{{item.name||records[item.id]?.name||'工坊模组 '+item.id}}</strong></button>
           <p>{{[item.id,item.author,item.version,item.bytes!=null?(item.bytes/1048576).toFixed(2)+' MiB':''].filter(Boolean).join(' · ')}}</p>
           <p v-if="item.requires?.length">前置 · {{item.requires.map(id=>label(id)+(installed(id)?'':'（缺失）')).join('、')}}</p>
           <span v-if="clientOnly(item.id)" class="warn">仅客户端模组，请取消房间引用后移除。</span>
@@ -382,7 +405,16 @@ a svg{display:inline}
 progress{width:100%;height:6px;accent-color:var(--accent)}
 .catalog{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(min(100%,310px),1fr))}
 .catalog section{display:grid;grid-template-columns:auto 1fr;gap:12px;align-items:center;padding:16px;border:1px solid var(--line);border-radius:var(--dst-radius-group)}
-.catalog section:not(:has(img:not([hidden]))) .workshop-title{grid-column:1/-1}
+.mod-tabs{margin-bottom:18px}
+.feedback{margin-bottom:16px;display:grid;gap:8px}
+.feedback .task{background:var(--card);border:1px solid var(--line)}
+.catalog-open{grid-column:1/-1;display:flex;align-items:center;gap:12px}
+.catalog-open img{flex:none}
+.catalog-open,.mod-cover,.mod-name{text-align:left;cursor:pointer}
+.mod-name{justify-self:start;max-width:100%;overflow-wrap:anywhere}
+.catalog-open:hover strong,.mod-name:hover{color:var(--accent);text-decoration:underline}
+.mod-cover:hover{outline:2px solid var(--accent)}
+.catalog-open:focus-visible,.mod-cover:focus-visible,.mod-name:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .catalog img{width:64px;height:64px;object-fit:cover;border-radius:var(--dst-radius-control)}
 .catalog p,.catalog div:last-child{grid-column:1/-1}
 .catalog p:empty{display:none}

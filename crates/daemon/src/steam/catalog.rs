@@ -6,6 +6,7 @@ use reqwest::blocking::Client;
 use std::{io::Write, net::IpAddr, os::unix::fs::OpenOptionsExt, sync::Mutex};
 type R<T> = Result<T, &'static str>;
 pub(crate) mod dependencies;
+mod profile;
 const INVALID: &str = "Steam 暂未返回可识别的工坊数据，请稍后重试";
 const API: &str = "api.steampowered.com";
 const LIMIT: usize = 4194304;
@@ -173,7 +174,9 @@ pub fn request(root: &Path, input: &str) -> R<String> {
     let generation = GENERATION.load(Ordering::SeqCst);
     thread::Builder::new()
         .spawn(move || {
-            let data = if let Some(item) = query.strip_prefix("plan\n") {
+            let data = if let Some(item) = query.strip_prefix("profile\n") {
+                profile::load(item, &cfg, generation)
+            } else if let Some(item) = query.strip_prefix("plan\n") {
                 dependencies::preview(&base, item, &cfg, generation, id)
             } else {
                 lookup(&query, &cfg, generation)
@@ -194,6 +197,8 @@ pub fn request(root: &Path, input: &str) -> R<String> {
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Dependencies,
+    Profile,
+    PublicProfile,
     Details,
     Search,
 }
@@ -201,7 +206,7 @@ impl Kind {
     fn label(self) -> &'static str {
         match self {
             Self::Dependencies => "前置模组 API",
-            Self::Details => "物品详情 API",
+            Self::Details | Self::Profile | Self::PublicProfile => "物品详情 API",
             Self::Search => "关键词 API",
         }
     }
@@ -293,7 +298,7 @@ static SEARCH_POOL: Pool = Pool::new(API);
 impl Kind {
     fn pool(self) -> &'static Pool {
         match self {
-            Self::Details | Self::Dependencies => &API_POOL,
+            Self::Details | Self::Dependencies | Self::Profile | Self::PublicProfile => &API_POOL,
             Self::Search => &SEARCH_POOL,
         }
     }
@@ -304,7 +309,7 @@ fn build_request(
     query: &str,
     cfg: &Settings,
 ) -> reqwest::blocking::RequestBuilder {
-    if kind == Kind::Dependencies {
+    if matches!(kind, Kind::Dependencies | Kind::Profile) {
         let mut req = client
             .get("https://api.steampowered.com/IPublishedFileService/GetDetails/v1/")
             .query(&[
@@ -312,14 +317,29 @@ fn build_request(
                 ("includechildren", "true"),
                 ("includetags", "true"),
                 ("language", "6"),
-                ("short_description", "true"),
+                (
+                    "short_description",
+                    if kind == Kind::Profile {
+                        "false"
+                    } else {
+                        "true"
+                    },
+                ),
+                (
+                    "includevotes",
+                    if kind == Kind::Profile {
+                        "true"
+                    } else {
+                        "false"
+                    },
+                ),
             ]);
         for (index, id) in query.split(',').enumerate() {
             req = req.query(&[(format!("publishedfileids[{index}]"), id)])
         }
         return req;
     }
-    if kind == Kind::Details {
+    if matches!(kind, Kind::Details | Kind::PublicProfile) {
         let ids: Vec<_> = query[6..].split(',').collect();
         let mut form = vec![("itemcount".to_string(), ids.len().to_string())];
         for (index, id) in ids.iter().enumerate() {
@@ -662,6 +682,22 @@ fn network_requests() {
         .query_pairs()
         .any(|(k, v)| k == "excludedtags[0]" && v == "client_only_mod"));
     assert_eq!(services(&cfg).len(), 2);
+    let profile = build_request(&client, Kind::Profile, "123", &cfg)
+        .build()
+        .unwrap();
+    let fields: std::collections::HashMap<_, _> = profile.url().query_pairs().collect();
+    assert_eq!(fields["includevotes"], "true");
+    assert_eq!(fields["short_description"], "false");
+    assert_eq!(fields["includechildren"], "true");
+    assert_eq!(fields["publishedfileids[0]"], "123");
+    let public = build_request(&client, Kind::PublicProfile, "check\n123", &cfg)
+        .build()
+        .unwrap();
+    assert!(public.url().query().is_none());
+    assert_eq!(
+        public.body().unwrap().as_bytes().unwrap(),
+        b"itemcount=1&publishedfileids%5B0%5D=123"
+    );
     let deps = build_request(&client, Kind::Dependencies, "123,456", &cfg)
         .build()
         .unwrap();
@@ -695,8 +731,19 @@ fn client_tag(item: &J) -> bool {
             .is_some_and(|s| s.trim().eq_ignore_ascii_case("client_only_mod"))
     })
 }
+fn safe_image(image: &str) -> bool {
+    image.starts_with("https://images.steamusercontent.com/")
+        || image.starts_with("https://steamuserimages-a.akamaihd.net/")
+}
 fn parse(text: &str, kind: Kind) -> R<J> {
     let mut data = json::parse(text).map_err(|_| INVALID)?["response"].take();
+    if matches!(kind, Kind::Profile | Kind::PublicProfile) {
+        return if data["publishedfiledetails"].is_array() {
+            Ok(data)
+        } else {
+            Err(INVALID)
+        };
+    }
     let pages = if kind == Kind::Search {
         data["total"]
             .as_u32()
@@ -751,8 +798,7 @@ fn parse(text: &str, kind: Kind) -> R<J> {
                 .collect::<String>()
         };
         let image = field("preview_url", 512);
-        let safe = image.starts_with("https://images.steamusercontent.com/")
-            || image.starts_with("https://steamuserimages-a.akamaihd.net/");
+        let safe = safe_image(&image);
         let _ = rows.push(object! {
             id: id,
             name: field("title",120),

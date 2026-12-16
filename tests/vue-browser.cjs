@@ -44,6 +44,13 @@ async function test(browser){
       {label:'物品详情 API',host:'api.steampowered.com',route:'优选直连',ms:123,at:done?1788888888:0,nodes:[{ip:'192.0.2.1',ms:36,dns:'系统 DNS'}]}
     ]}})
   }
+  if(body==='catalog\nprofile\n777')return route.fulfill({json:{ticket:'public777'}})
+  if(body==='catalog\npoll\npublic777')return route.fulfill({json:{notice:'配置 Steam Web API Key 可查询评分和前置关系。',detail:{id:'777',description:'公开介绍',tags:[],complete:false,requires:[],subscriptions:0}}})
+  if(body==='catalog\nprofile\n123'||body==='catalog\nprofile\n456')return route.fulfill({json:{ticket:'profile-'+body.split('\n')[2]}})
+  if(body?.startsWith('catalog\npoll\nprofile-')){
+    const id=body.split('-')[1]
+    return route.fulfill({json:{detail:{id,name:id==='123'?'测试模组':'在线测试模组',image:'https://images.steamusercontent.com/fixture.png',author:'测试作者',created:1672360000,updated:1788888888,bytes:3145728,up:98,down:2,score:0.93,subscriptions:12568,tags:['all_clients_require_mod'],description:'[h1]模组说明[/h1]\n支持地面与洞穴。\n[list][*]启用前置模组[*]保存房间设置[/list]\n'+(id==='456'?'<img id="untrusted">':''),requires:['777'],complete:true}}})
+  }
   if(body==='catalog\ncheck\n123,777'){
     coverRequests++
     return route.fulfill({json:{ticket:'57'}})
@@ -253,7 +260,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.10.3.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.11.0.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -336,7 +343,7 @@ async function test(browser){
    assert.ok(layout.columns>=min&&layout.width<400)
    if(width===1920){
      await page.locator('.worldCard img').first().evaluate(img=>img.decode())
-     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.10.3.png'})
+     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.11.0.png'})
      await page.locator('#worldSearch').fill('season_start')
      await page.locator('#generation').click()
      await page.locator('#worldSearch').fill('season_start')
@@ -396,7 +403,7 @@ async function test(browser){
    assert.ok(await page.locator('#starPanel').evaluate(el=>el.scrollWidth<=el.clientWidth))
    const card=page.locator('#jitPanel')
    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
-   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.10.3-'+width+'.png'})
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.11.0-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
@@ -531,7 +538,7 @@ async function test(browser){
  await page.locator('.shell:not(.dark)').waitFor()
  await page.waitForTimeout(350)
  await checkFixedHeader()
- if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.10.3.png',fullPage:true})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.11.0.png',fullPage:true})
  for(const n of ['5','15','30','60'])await pick('趋势时间范围','最近 '+n+' 分钟')
  for(const i of ['CPU 趋势','内存趋势','模拟速度趋势','实体趋势','玩家趋势'])await pick('趋势指标',i)
  await page.getByText('玩家峰值 2 人').waitFor()
@@ -550,6 +557,11 @@ async function test(browser){
  await page.getByText('192.0.2.10:11001',{exact:true}).waitFor()
  assert.deepEqual(await page.locator('.direct code').allTextContents(),['192.0.2.10:10999','192.0.2.10:11001'])
  await click('模组管理')
+ const libraryTab=()=>page.locator('.mod-tabs').getByText(/模组库 ·/).first().click()
+ const workshopTab=()=>page.locator('.mod-tabs').getByText('创意工坊',{exact:true}).click()
+ await page.getByText('发现模组',{exact:true}).waitFor()
+ assert(!await page.locator('.mod-library').isVisible())
+ await libraryTab()
  await page.getByText('测试模组',{exact:true}).waitFor()
  const cover=page.locator('.mod-row').first().locator('.mod-cover img')
  await cover.waitFor()
@@ -586,6 +598,37 @@ async function test(browser){
  }
  await page.setViewportSize(initialViewport)
  assert.equal(coverRequests,1)
+ await page.locator('.mod-name').last().click()
+ await page.getByText('公开介绍',{exact:true}).waitFor()
+ assert.deepEqual(await page.locator('.profile dd').allInnerTexts(),['—','—','0'])
+ await page.keyboard.press('Escape')
+ await page.locator('.profile').waitFor({state:'hidden'})
+ if(process.env.MOD_PREVIEW){
+   await page.setViewportSize({width:1366,height:900})
+   await page.screenshot({path:'dist/mod-tabs-preview.png'})
+ }
+ await cover.click()
+ const profile=page.locator('.profile')
+ await profile.getByText('98.0%',{exact:true}).waitFor()
+ assert.match(await profile.innerText(),/4.65/)
+ assert.equal(await profile.locator('#untrusted').count(),0)
+ assert.match(await profile.locator('.dependency').innerText(),/已安装/)
+ assert.match(await profile.innerText(),/支持地面与洞穴/)
+ assert.equal(await page.locator('.n-drawer-footer a').getAttribute('href'),'https://steamcommunity.com/sharedfiles/filedetails/?id=123')
+ if(process.env.MOD_PREVIEW){
+   await page.screenshot({path:'dist/mod-drawer-desktop.png'})
+   await page.locator('.n-drawer').screenshot({path:'dist/mod-detail-preview.png'})
+   await page.setViewportSize(initialViewport)
+ }
+ await profile.locator('.identity img').click()
+ await page.locator('.n-image-preview-container').waitFor()
+ await page.keyboard.press('Escape')
+ await page.locator('.n-image-preview-container').waitFor({state:'hidden'})
+ await click('在模组库查看')
+ await profile.waitFor({state:'hidden'})
+ assert.equal(await page.locator('.mod-library input').inputValue(),'123')
+ await page.locator('.mod-library input').fill('')
+ await workshopTab()
  await page.getByText('配置 Steam Web API Key',{exact:true}).waitFor()
  assert.equal(await page.locator('.workshop .n-select[aria-label="工坊排序"]').count(),0)
  assert(await page.getByRole('button',{name:'查询详情'}).isDisabled())
@@ -597,6 +640,12 @@ async function test(browser){
  await click('查询详情')
  await page.getByText('在线测试模组',{exact:true}).waitFor()
  keyConfigured=true
+ await page.locator('.catalog-open').click()
+ await profile.getByText('98.0%',{exact:true}).waitFor()
+ await page.locator('.n-drawer-footer button').click()
+ await page.locator('#question-title').waitFor()
+ assert.match(await page.locator('#question-title').innerText(),/未能检查前置/)
+ await page.keyboard.press('Escape')
  await click('网络设置与诊断')
  await click('检测 NAS 网络')
  await page.getByText(/DNS 域名解析失败/).waitFor()
@@ -604,7 +653,7 @@ async function test(browser){
  for(const width of [390,1280,1920,3840]){
    await page.setViewportSize({width,height:820})
    assert(await page.locator('.network').evaluate(e=>e.scrollWidth<=e.clientWidth+1))
-   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.10.3.png'})
+   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.11.0.png'})
  }
  await page.setViewportSize({width:390,height:820})
  await page.emulateMedia({colorScheme:'dark'})
@@ -629,7 +678,21 @@ async function test(browser){
  await sorted
  await page.getByText('在线测试模组',{exact:true}).waitFor()
  assert(await page.locator('.workshop').first().evaluate(e=>e.scrollWidth<=e.clientWidth+1))
- if(process.env.PREVIEW)await page.screenshot({path:'dist/mods-0.10.3.png'})
+ if(process.env.MOD_PREVIEW){
+   await page.waitForTimeout(450)
+   await page.screenshot({path:'dist/mods-0.11.0.png'})
+ }
+ await page.locator('.catalog-open').click()
+ await profile.getByText('98.0%',{exact:true}).waitFor()
+ assert.equal(await profile.locator('#untrusted').count(),0)
+ assert.match(await profile.innerText(),/untrusted/)
+ assert(await page.locator('.n-drawer').evaluate(el=>el.getBoundingClientRect().width<=innerWidth&&el.scrollWidth<=el.clientWidth+1))
+ await page.keyboard.press('Escape')
+ await profile.waitFor({state:'hidden'})
+ await libraryTab()
+ await page.locator('.mod-library input').fill('前置库')
+ await workshopTab()
+ assert(await page.locator('.catalog-open').isVisible())
  await click('收起结果')
  await page.locator('.workshop input').first().fill('https://steamcommunity.com/sharedfiles/filedetails/?id=456&lang=zh')
  await click('下载模组')
@@ -639,6 +702,9 @@ async function test(browser){
  await click('一起下载')
  await page.waitForTimeout(300)
  assert.equal(posts.at(-1),'workshop\nbundle\n55')
+ await libraryTab()
+ assert.equal(await page.locator('.mod-library input').inputValue(),'前置库')
+ await page.locator('.mod-library input').fill('')
  await page.setViewportSize({width:1366,height:820})
  const repairButton=page.locator('.mod-row').first().getByRole('button',{name:'检查前置'})
  const buttonLayout=()=>page.locator('.mod-row').first().locator('.mod-actions button').evaluateAll(list=>list.map(b=>{
