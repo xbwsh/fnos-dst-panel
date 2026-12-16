@@ -602,7 +602,7 @@ a svg{display:inline}
 .catalog img{width:64px;height:64px;object-fit:cover;border-radius:var(--dst-radius-control)}
 .catalog p,.catalog section>div:last-child{grid-column:1/-1}
 .catalog p:empty{display:none}
-.catalog p{margin:0;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;min-height:4.8em}
+.catalog p{margin:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;line-height:1.6;min-height:3.2em}
 .catalog small{display:block;color:var(--sub)}
 @media(max-width:560px){form{flex-wrap:wrap}form .n-input{flex-basis:100%}}
 .library-head,.room-context,.filter-list,.bulk{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
