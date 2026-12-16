@@ -1,5 +1,6 @@
 //! Only the daemon writes managed room templates. No world saves live in config/.
 use dst_dst::quote;
+mod archive;
 mod bench;
 mod mods;
 mod runtime;
@@ -186,6 +187,9 @@ fn delete_room(root: &Path, input: &str) -> Result<()> {
         .ok()
         .filter(|id| (1..=LIMIT).contains(id))
         .ok_or("房间编号无效")?;
+    if archive::busy(id) {
+        return Err("存档任务尚未完成");
+    }
     if runtime::active(id) {
         return Err("请先停止房间再删除");
     }
@@ -218,6 +222,7 @@ fn delete_room(root: &Path, input: &str) -> Result<()> {
         return Err(IO);
     }
     runtime::forget(id);
+    archive::forget(id);
     fs::remove_dir_all(dest).map_err(|_| "房间已移除，清理未完成，刷新时将重试")
 }
 fn recover(root: &Path) -> Result<()> {
@@ -238,6 +243,7 @@ fn recover(root: &Path) -> Result<()> {
         if !p.is_dir() {
             continue;
         }
+        archive::recover_world(root, id)?;
         let staged = p.join(".removed-world");
         if staged.is_symlink() {
             return Err(IO);
@@ -435,6 +441,9 @@ fn save(root: &Path, body: &str) -> Result<()> {
         }
         id = next_slot(root).ok_or("没有可用的房间编号，请检查房间数量及遗留存档")?;
     }
+    if archive::busy(id) {
+        return Err("存档任务尚未完成");
+    }
     if runtime::active(id) {
         return Err("请先停止房间再修改配置");
     }
@@ -596,6 +605,9 @@ fn delete_only_confirmed_room_and_reuse_clean_slot() {
 fn handle(root: &Path, body: Option<&str>) -> Result<String> {
     recover(root)?;
     if let Some(input) = body {
+        if let Some(op) = input.strip_prefix("archive\n") {
+            return archive::action(root, op);
+        }
         if let Some(args) = input.strip_prefix("password\n") {
             let (id, rev) = args.split_once('\n').ok_or("缺少房间版本")?;
             let id = id

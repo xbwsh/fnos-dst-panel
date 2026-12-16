@@ -290,6 +290,37 @@ fn serve(mut s: UnixStream) -> io::Result<()> {
     if method != "GET" {
         return reply("405 Method Not Allowed", "text/plain", "GET or POST only");
     }
+    if let Some(path) = uri.strip_prefix("/app/dstpanel/backup/") {
+        let open = || -> Option<(fs::File, u16, &str)> {
+            let (id, key) = path.split_once('/')?;
+            let id = id.parse::<u16>().ok()?;
+            if !(1..=32).contains(&id)
+                || key.len() != 32
+                || !key.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            let mut dir = dst_protocol::data();
+            for name in ["rooms", &format!("room-{id:03}"), "backups", key] {
+                dir.push(name);
+                if !fs::symlink_metadata(&dir).ok()?.is_dir() {
+                    return None;
+                }
+            }
+            let path = dir.join("world.tar.gz");
+            if !fs::symlink_metadata(&path).ok()?.is_file() {
+                return None;
+            }
+            Some((fs::File::open(path).ok()?, id, key))
+        };
+        if let Some((mut file, id, key)) = open() {
+            s.set_write_timeout(Some(Duration::from_secs(30)))?;
+            write!(writer,"HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Disposition: attachment; filename=\"dst-room-{id}-{key}.tar.gz\"\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",file.metadata()?.len())?;
+            io::copy(&mut file, &mut writer)?;
+            return Ok(());
+        }
+        return reply("404 Not Found", "text/plain", "备份不存在");
+    }
     if let Some(key) = uri.strip_prefix("/app/dstpanel/cover/") {
         let missing = || io::Error::from(io::ErrorKind::NotFound);
         let load = || -> io::Result<Vec<u8>> {
@@ -411,6 +442,54 @@ mod tests {
             assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
         }
         assert!(icons::get("../day.png").is_none());
+    }
+    #[test]
+    fn backup_download() {
+        const KEY: &str = "1234567890abcdef1234567890abcdef";
+        if std::env::var_os("DST_DOWNLOAD_FIXTURE").is_none() {
+            let tmp = std::env::temp_dir().join(format!("download-{}", std::process::id()));
+            fs::create_dir(&tmp).unwrap();
+            let ok = std::process::Command::new(std::env::current_exe().unwrap())
+                .env("TRIM_PKGVAR", &tmp)
+                .env("DST_DOWNLOAD_FIXTURE", "1")
+                .args(["--exact", "tests::backup_download"])
+                .status()
+                .unwrap();
+            fs::remove_dir_all(tmp).unwrap();
+            assert!(ok.success());
+            return;
+        }
+        let folder = dst_protocol::data()
+            .join("rooms/room-001/backups")
+            .join(KEY);
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("world.tar.gz");
+        fs::write(&file, b"archive-bytes").unwrap();
+        let request = |key: &str, admin: bool| {
+            let (mut c, s) = UnixStream::pair().unwrap();
+            let headers = if admin {
+                "X-Trim-Userid: 1000\r\nX-Trim-Isadmin: true\r\n"
+            } else {
+                ""
+            };
+            write!(
+                c,
+                "GET /app/dstpanel/backup/1/{key} HTTP/1.1\r\n{headers}\r\n"
+            )
+            .unwrap();
+            serve(s).unwrap();
+            let mut out = String::new();
+            c.read_to_string(&mut out).unwrap();
+            out
+        };
+        assert!(request(KEY, false).starts_with("HTTP/1.1 401"));
+        assert!(request("../file", true).starts_with("HTTP/1.1 404"));
+        let response = request(KEY, true);
+        assert!(response.contains("Content-Disposition: attachment"));
+        assert!(response.ends_with("archive-bytes"));
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", &file).unwrap();
+        assert!(request(KEY, true).starts_with("HTTP/1.1 404"));
     }
     #[test]
     fn gateway_roles() {

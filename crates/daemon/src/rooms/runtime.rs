@@ -778,6 +778,9 @@ pub(super) fn action(root: &Path, input: &str) -> Result<Option<String>> {
         .ok()
         .filter(|id| (1..=LIMIT).contains(id))
         .ok_or("房间编号无效")?;
+    if super::archive::busy(id) {
+        return Err("存档任务尚未完成");
+    }
     let config = room(root, id).join("config");
     if config.is_symlink() || read(config.join(".revision"))? != *rev {
         return Err("配置已变化，请刷新");

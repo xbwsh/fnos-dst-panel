@@ -2,7 +2,7 @@
 import {computed, watch,provide,ref,onMounted} from 'vue'
 import {useStorage,usePreferredDark,useIntervalFn,useDocumentVisibility} from '@vueuse/core'
 import {NConfigProvider,NButton,NSelect,darkTheme,type GlobalThemeOverrides} from 'naive-ui'
-import {ArrowUpRight,CodeXml,Activity,LayoutDashboard,PanelLeft,Puzzle,Network,Package,RefreshCw} from '@lucide/vue'
+import {Archive,ArrowUpRight,CodeXml,Activity,LayoutDashboard,PanelLeft,Puzzle,Network,Package,RefreshCw} from '@lucide/vue'
 import {usePanel} from './stores/panel'
 import {useRoute} from 'vue-router'
 import {controlsKey} from './management/context'
@@ -21,7 +21,7 @@ const themeOverrides:GlobalThemeOverrides={
   Dialog:{borderRadius:'var(--dst-radius-surface)'},
   Card:{borderRadius:'var(--dst-radius-surface)'}
 }
-const credit='v0.13.0 · 关东'
+const credit='v0.14.0 · 关东'
 const repository='https://github.com/xbwsh/fnos-dst-panel'
 const panel=usePanel()
 const route=useRoute()
@@ -78,6 +78,7 @@ watch(visibility,v=>{if(v==='visible')reload()})
       <RouterLink to="/" title="运行概览"><LayoutDashboard/> <span>运行概览</span></RouterLink>
       <RouterLink to="/performance" title="性能中心"><Activity/> <span>性能中心</span></RouterLink>
       <RouterLink to="/mods" title="模组管理"><Puzzle/> <span>模组管理</span></RouterLink>
+      <RouterLink to="/archives" title="存档管理"><Archive/> <span>存档管理</span></RouterLink>
       <RouterLink to="/tools" title="安装与更新"><Package/> <span>安装与更新</span></RouterLink>
       <RouterLink to="/network" title="网络优化"><Network/> <span>网络优化</span></RouterLink>
     </nav>
