@@ -480,10 +480,13 @@ function drawMods(){
    row.append(settings);rows.append(row)
  }
 }
+function sameModSettings(){
+ return modSelection.M.size===modSelection.C.size&&[...modSelection.M].every(id=>modSelection.C.has(id)&&JSON.stringify(modOptions.M[id]||{})===JSON.stringify(modOptions.C[id]||{}))
+}
 function initWorld(r){
  modOptions=JSON.parse(JSON.stringify({M:r?.modOptions?.M||{},C:r?.modOptions?.C||{}}))
  modSelection={M:new Set(r?.modsM),C:new Set(r?.modsC)}
- el('modSync').checked=modSelection.M.size===modSelection.C.size&&[...modSelection.M].every(id=>modSelection.C.has(id)&&JSON.stringify(modOptions.M[id]||{})===JSON.stringify(modOptions.C[id]||{}))
+ el('modSync').checked=sameModSettings()
  world={M:decodeWorld(r?.worldM),C:decodeWorld(r?.worldC)}
  el('tabC').disabled=!el('caves').checked
  showTab('Room')
@@ -680,8 +683,21 @@ async function fillPassword(r){
  }
 }
 let draftOpen=false
-function openMods(r){
+function modDraft(){
+ if(!draftOpen)return null
+ return {id:editing?.id,rev:editing?.rev,name:el('roomName').value||'新建房间',caves:el('caves').checked,
+   jit:el('runtimeEngine').value!=='lua',modsM:[...modSelection.M],modsC:[...modSelection.C]}
+}
+/** @param {ReturnType<typeof import('./library').planChange>} [plan] */
+function openMods(r,plan){
  if(!draftOpen)editRoom(r)
+ if(plan){
+   for(const side of ['M','C'])for(const id of plan.changes[side]){
+     if(plan.enable)modSelection[side].add(id)
+     else modSelection[side].delete(id)
+   }
+   if(el('modSync').checked)el('modSync').checked=sameModSettings()
+ }
  showTab('Mods')
 }
 function editRoom(r){
@@ -974,5 +990,5 @@ el('install').onclick=()=>loadSteam(installed?'update':'install')
 el('gameInstall').onclick=()=>loadSteam(gameReady?'game/update':'game/install')
 el('repair').onclick=()=>loadSteam('game/validate')
 el('verify').onclick=()=>loadSteam('verify')
- return {sync,editRoom,openMods,hasDraft:()=>draftOpen,manageToken,askDelete,viewLog,viewMonitor,loadSteam,openTools,closeEditor,requestConfirm}
+ return {sync,editRoom,openMods,modDraft,hasDraft:()=>draftOpen,manageToken,askDelete,viewLog,viewMonitor,loadSteam,openTools,closeEditor,requestConfirm}
 }

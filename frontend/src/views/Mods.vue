@@ -7,7 +7,8 @@ const coverCache=new Map<string,{url:string,expires:number}>()
 import {computed,inject,ref,onBeforeUnmount,watch} from 'vue'
 import ModDetail from './ModDetail.vue'
 import {useRoute,useRouter} from 'vue-router'
-import {NTabs,NTab,NSelect,NButton,NInput} from 'naive-ui'
+import {closure,usage,planChange,type Side} from '../management/library'
+import {NCheckbox,NTabs,NTab,NSelect,NButton,NInput} from 'naive-ui'
 import {Download,Puzzle} from '@lucide/vue'
 import {controlsKey} from '../management/context'
 import {usePanel} from '../stores/panel'
@@ -16,10 +17,11 @@ import {postRoom,type Workshop} from '../api'
 const controls=inject(controlsKey)!
 const panel=usePanel()
 const router=useRouter()
-const draft=controls.hasDraft()
+const draftRoom=controls.modDraft()
+const draft=!!draftRoom
 const hasKey=ref<boolean>()
 void postRoom('catalog\nsettings').then(data=>{hasKey.value=data.hasKey}).catch(()=>{hasKey.value=undefined})
-const roomId=ref(panel.rooms.find(r=>!r.phase||r.phase==='failed')?.id??panel.rooms[0]?.id)
+const roomId=ref(draftRoom?.id??panel.rooms.find(r=>!r.phase||r.phase==='failed')?.id??panel.rooms[0]?.id)
 const target=computed(()=>panel.rooms.find(r=>r.id===roomId.value&&(!r.phase||r.phase==='failed')))
 function configure(){
   if(!draft&&!target.value)return
@@ -32,6 +34,7 @@ const detailId=ref('')
 watch(()=>route.query.tab,value=>{tab.value=value==='library'?'library':'workshop'})
 function locate(id:string){
   detailId.value=''
+  filter.value='all'
   search.value=id
   tab.value='library'
 }
@@ -45,10 +48,6 @@ const search=ref(''),error=ref(''),busy=ref(false)
 const library=computed<Workshop>(()=>panel.management?.workshop??{steam:false,items:[],job:null})
 const job=computed(()=>library.value.job)
 const locked=computed(()=>busy.value||job.value?.stage==='running')
-const rows=computed(()=>library.value.items.filter(m=>
-  [m.id,m.name,m.author].join(' ').toLowerCase().includes(search.value.trim().toLowerCase())
-).map(m=>({...m,rooms:panel.rooms.filter(r=>r.modsM?.includes(m.id)||r.modsC?.includes(m.id)).map(r=>r.name)})))
-
 interface Remote {id:string,name:string,author:string,description:string,image:string,manifest:string,bytes:number,updated:number,legacy:boolean}
 const sort=ref('trend'),term=ref(''),query=ref(''),results=ref<Remote[]>([]),page=ref(0),pages=ref(0)
 const checking=ref(false),loading=ref(false),updating=ref(false),stop=ref(false)
@@ -169,6 +168,105 @@ async function scan(){
 type PlanItem={id:string,name:string,installed:boolean}
 const planning=ref(''),notice=ref('')
 const label=(id:string)=>library.value.items.find(m=>m.id===id)?.name||records.value[id]?.name||id
+const currentRoom=computed(()=>panel.rooms.find(r=>r.id===roomId.value))
+watch(currentRoom,room=>{
+  if(!draft&&!room)roomId.value=panel.rooms[0]?.id
+})
+const viewRoom=computed(()=>draftRoom??currentRoom.value)
+const editable=computed(()=>!!viewRoom.value&&(!viewRoom.value.id||!!target.value&&(!draftRoom||draftRoom.rev===target.value.rev)))
+const scope=ref<'both'|Side>('both')
+const worlds=computed(()=>[
+  ...(viewRoom.value?.caves?[{label:'地面 + 洞穴',value:'both'}]:[]),
+  {label:'地面',value:'M'},{label:viewRoom.value?.caves?'洞穴':'洞穴（已关闭）',value:'C'}
+])
+const categories=[
+  ['all','全部'],['on','已启用'],['off','未启用'],['unused','未使用'],['updates','可更新'],['missing','缺少前置']
+] as const
+type Filter=typeof categories[number][0]
+const filter=ref<Filter>('all')
+const picked=ref(new Set<string>())
+const working=computed(()=>locked.value||checking.value||updating.value)
+const index=computed(()=>new Map(library.value.items.map(m=>[m.id,{...m,client:clientOnly(m.id)}])))
+const inventory=computed(()=>library.value.items.map(m=>{
+  const room=viewRoom.value
+  const state=room?usage(room,m.id):undefined
+  const references=panel.rooms.filter(r=>r.modsM?.includes(m.id)||r.modsC?.includes(m.id)).map(r=>r.name)
+  const used=!!references.length||!!(draftRoom&&(state?.master||state?.cave))
+  const deps=closure([m.id],index.value).slice(1)
+  const missing=deps.filter(id=>!index.value.get(id)?.ready||index.value.get(id)?.client)
+  const inactive=deps.filter(id=>!missing.includes(id)&&(
+    state?.master&&!room?.modsM?.includes(id)||room?.caves&&state?.cave&&!room.modsC?.includes(id)))
+  const flags={all:true,on:!!state?.enabled,off:!!state&&!state.enabled,unused:!used,updates:status(m)==='可更新',missing:!!(missing.length||inactive.length)}
+  return {...m,state,references,used,missing,inactive,flags}
+}))
+const counts=computed(()=>categories.map(([key,text])=>({key,text,count:inventory.value.filter(m=>m.flags[key]).length})))
+const rows=computed(()=>inventory.value.filter(m=>m.flags[filter.value]&&
+  [m.id,m.name,m.author,records.value[m.id]?.name,records.value[m.id]?.author].join(' ').toLowerCase().includes(search.value.trim().toLowerCase())))
+const selected=computed(()=>rows.value.filter(m=>picked.value.has(m.id)))
+const selectedIds=computed(()=>selected.value.map(m=>m.id))
+const upgrades=computed(()=>selected.value.filter(m=>m.flags.updates).map(m=>m.id))
+const removable=computed(()=>selected.value.filter(m=>!m.used))
+function toggle(id:string,checked:boolean){
+  if(checked)picked.value.add(id)
+  else picked.value.delete(id)
+}
+function selectVisible(checked:boolean){
+  picked.value=new Set(checked?rows.value.map(m=>m.id):[])
+}
+watch([roomId,filter,search],()=>picked.value.clear())
+watch(rows,items=>{
+  const visible=new Set(items.map(m=>m.id))
+  for(const id of picked.value)if(!visible.has(id))picked.value.delete(id)
+})
+watch([roomId,()=>viewRoom.value?.caves],()=>{scope.value=viewRoom.value?.caves?'both':'M'},{immediate:true})
+function resetFilter(){
+  filter.value='all'
+  search.value=''
+}
+function describe(ids:string[]){
+  return ids.map(id=>label(id)+'（'+id+'）').join('、')
+}
+async function changeMods(enable:boolean){
+  const room=viewRoom.value
+  if(!room||!editable.value||working.value||!selected.value.length)return
+  error.value=notice.value=''
+  const action=enable?'启用':'停用'
+  try{
+    const sides:Side[]=scope.value==='both'?['M','C']:[scope.value]
+    const plan=planChange(room,selectedIds.value,index.value,sides,enable)
+    const lines=['房间 · '+room.name,...plan.lines,'将打开房间配置供核对，保存后才生效。']
+    if(!enable)lines.push('停用会清除对应世界中这些模组的自定义参数，请先备份存档。')
+    if(!await controls.requestConfirm('批量'+action+'模组',lines.join('\n'),'带入房间配置')||gone)return
+    if(!editable.value||viewRoom.value?.rev!==room.rev||viewRoom.value?.id!==room.id)throw Error('房间已变化，请重新选择')
+    controls.openMods(target.value,plan)
+    await router.push('/')
+  }catch(e){error.value=(e as Error).message}
+}
+const progress=ref('')
+async function removeSelected(){
+  if(working.value||!removable.value.length)return
+  const ids=removable.value.map(m=>m.id)
+  const skipped=selected.value.length-ids.length
+  const message=['将删除本地文件，使用时需重新下载。',describe(ids)]
+  const dependents=library.value.items.filter(m=>!ids.includes(m.id)&&m.requires?.some(id=>ids.includes(id)))
+  if(dependents.length)message.push('以下模组依赖这些文件，移除后再启用时需要补齐前置。\n'+describe(dependents.map(m=>m.id)))
+  if(skipped)message.push('跳过 '+skipped+' 个已由房间或草稿引用的模组。')
+  if(!await controls.requestConfirm('移除 '+ids.length+' 个模组',message.join('\n'),'确认移除','error')||gone)return
+  busy.value=true
+  error.value=notice.value=''
+  let done=0
+  try{
+    for(const id of ids){
+      if(gone)return
+      progress.value='正在移除 '+(done+1)+' / '+ids.length+' · '+label(id)
+      await postRoom('workshop\nremove\n'+id)
+      picked.value.delete(id)
+      done++
+    }
+    notice.value='已移除 '+done+' 个模组'+(skipped?'，跳过 '+skipped+' 个已引用模组':'')
+  }catch(e){error.value='已移除 '+done+' 个，后续已停止。'+(e as Error).message}
+  finally{progress.value='';await panel.refresh();busy.value=false}
+}
 async function review(id:string,mode:'add'|'repair'|'update'){
   const repair=mode==='repair',upgrade=mode==='update'
   if(clientOnly(id))throw Error(clientNotice)
@@ -179,7 +277,7 @@ async function review(id:string,mode:'add'|'repair'|'update'){
   try{
     plan=hasKey.value===false?{unavailable:'未配置 Steam Web API Key'}:await catalog(['plan',id],false)
   }finally{planning.value=''}
-  if(gone)return false
+  if(gone||(updating.value&&stop.value))return false
   if(plan.unavailable){
     if(repair)throw Error(plan.unavailable+'，无法检查前置模组')
     const action=upgrade?'更新':'下载'
@@ -204,28 +302,39 @@ async function review(id:string,mode:'add'|'repair'|'update'){
     lines.push('请确认信任这些模组的来源，启用后专服会执行其代码。')
     if(!await controls.requestConfirm(title,lines.join('\n'),missing.length?(upgrade?'补齐并更新':repair?'下载前置':'一起下载'):'开始下载')||gone)return false
   }
+  if((stop.value&&updating.value)||gone)return false
   await postRoom(['workshop',upgrade?'upgrade':'bundle',plan.plan].join('\n'))
-  return true
+  return repair&&!missing.length?'checked':true
 }
-async function update(ids:string[]){
-  if(locked.value||updating.value||!await controls.requestConfirm('更新 '+ids.length+' 个模组','请先停止所有房间并备份存档。新文件将供所有引用房间使用，请确认信任模组作者。离开页面会停止排队。','开始更新'))return
-  updating.value=true;stop.value=false;error.value=''
+async function update(ids:string[],repair=false){
+  if(!ids.length||working.value)return
+  const title=repair?'检查前置':'更新'
+  const hint=repair?'逐个查询已声明的前置，缺少文件时会单独确认下载。':'请先停止所有房间并备份存档。新文件将供所有引用房间使用。'
+  if(!await controls.requestConfirm(title+' · '+ids.length+' 个模组',[describe(ids),hint,'离开模组管理页面会停止后续排队。'].join('\n'),repair?'开始检查':'开始更新')||gone)return
+  updating.value=true;stop.value=false;error.value=notice.value=''
+  let done=0
   try{
     for(const id of ids){
       if(stop.value||gone)break
-      if(!await review(id,'update'))return
-      while(!gone){
+      progress.value=title+' '+(done+1)+' / '+ids.length+' · '+label(id)
+      const result=await review(id,repair?'repair':'update')
+      if(!result)break
+      if(result==='checked')await panel.refresh()
+      else while(!gone){
         await delay(1000)
+        if(document.hidden)continue
         await panel.refresh()
-        if(panel.error)throw Error('刷新失败，已停止后续更新')
+        if(panel.error)throw Error('刷新失败，已停止后续任务')
         const j=job.value
-        if(j?.rootId!==id||!j.update)throw Error('任务已更换，已停止后续更新')
+        if(j?.rootId!==id||j.update===repair)throw Error('任务已更换，已停止后续操作')
         if(j.stage==='done')break
-        if(j.stage!=='running')return
+        if(j.stage!=='running')throw Error(j.message)
       }
+      done++
     }
-  }catch(e){error.value=(e as Error).message}
-  finally{updating.value=false}
+    notice.value=title+'已完成 '+done+' / '+ids.length+(done<ids.length?'，后续任务已停止':'')
+  }catch(e){error.value=title+'已完成 '+done+' / '+ids.length+'，后续已停止。'+(e as Error).message}
+  finally{updating.value=false;progress.value=''}
 }
 function parseId(raw:string){
   let id=raw.trim()
@@ -273,7 +382,7 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
     :image="covers[detailId]||remoteDetail?.image" :author="remoteDetail?.author" :description="remoteDetail?.description"
     :legacy="remoteDetail?.legacy" :locked="locked||updating||clientOnly(detailId)" :library="library" :query="queryWorkshop"
     @close="detailId=''" @locate="locate" @download="download"/>
-  <div v-if="job||error||planning||notice" class="feedback">
+  <div v-if="job||error||planning||notice||progress" class="feedback">
     <div v-if="job" class="task" role="status" :class="{warn:job.stage==='failed'}">
       <div class="flex flex-wrap justify-between items-center gap-2">
         <span><template v-if="job.count>1">{{job.position}} / {{job.count}} · </template>{{job.id}} · {{job.message}} <template v-if="job.stage==='running'"> · {{job.elapsed}} 秒</template></span>
@@ -285,7 +394,10 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
         <progress :value="total?Math.min(job.bytes,total):undefined" :max="total||1" aria-label="正在下载"/>
       </template>
     </div>
-    <p v-if="planning" role="status">正在检查 {{label(planning)}} 的前置模组…</p>
+    <div v-if="progress" role="status" class="flex gap-2 flex-wrap items-center">{{progress}}
+      <NButton v-if="updating" size="small" :disabled="stop" @click="stop=true">{{stop?'即将停止':'停止排队'}}</NButton>
+    </div>
+    <p v-if="planning&&!progress" role="status">正在检查 {{label(planning)}} 的前置模组…</p>
     <p v-if="notice" role="status">{{notice}}</p>
     <p v-if="error" role="alert" class="warn">{{error}}</p>
   </div>
@@ -331,20 +443,47 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
     </template>
   </article>
   <article v-show="tab==='library'" class="workshop mod-library">
-    <div class="flex flex-wrap items-center justify-between gap-2">
+    <div class="library-head">
       <h2>已安装模组</h2>
-      <NButton v-if="library.items.length" :loading="checking" :disabled="locked||updating" @click="scan">检查更新</NButton>
-      <NButton v-if="pending.length" type="primary" :disabled="locked||checking||updating" @click="update(pending.map(m=>m.id))">更新全部 · {{pending.length}}</NButton>
       <NInput v-if="library.items.length" v-model:value="search" class="filter-mods" placeholder="搜索名称、作者或 ID" clearable/>
+      <NButton v-if="library.items.length" :loading="checking" :disabled="locked||updating" @click="scan">检查更新</NButton>
+      <NButton v-if="pending.length" type="primary" :disabled="working" @click="update(pending.map(m=>m.id))">更新全部 · {{pending.length}}</NButton>
     </div>
-    <div v-if="draft||panel.rooms.length" class="flex items-center flex-wrap gap-3">
-      <NSelect v-if="!draft" v-model:value="roomId" aria-label="选择房间" placeholder="选择房间" class="room-picker"
-        :options="panel.rooms.map(r=>({value:r.id,label:r.name+(r.phase&&r.phase!=='failed'?' · 请先停服':''),disabled:!!r.phase&&r.phase!=='failed'}))"/>
-      <NButton type="primary" :disabled="!draft&&!target" @click="configure">{{draft?'继续配置房间模组':'配置房间模组'}}</NButton>
+    <div v-if="draft||panel.rooms.length" class="room-context">
+      <span>{{draft?'编辑草稿':'当前房间'}}</span>
+      <strong v-if="draft">{{draftRoom?.name}}</strong>
+      <NSelect v-else v-model:value="roomId" aria-label="选择房间" placeholder="选择房间" class="room-picker"
+        :options="panel.rooms.map(r=>({value:r.id,label:r.name}))"/>
+      <NButton type="primary" :disabled="!draft&&!target||working" @click="configure">{{draft?'继续配置房间模组':'配置房间模组'}}</NButton>
+      <span v-if="!editable" class="warn">{{draft?'请先核对房间草稿':'停服后可修改配置'}}</span>
+      <small>{{draft?'显示尚未保存的勾选状态':'按已保存配置显示，实际加载情况请查看日志'}}。未使用指所有房间及当前草稿均未引用。</small>
     </div>
-    <p v-if="!rows.length">{{library.items.length?'没有匹配的模组':'模组库为空，添加后可在多个房间共用。'}}</p>
+    <div v-if="library.items.length" class="filter-list"  role="group" aria-label="筛选模组">
+      <button v-for="f in counts" :key="f.key" type="button" :aria-pressed="filter===f.key"
+        :disabled="!viewRoom&&(f.key==='on'||f.key==='off')" @click="filter=f.key">{{f.text}} <span>{{f.key==='updates'&&!f.count&&!checked?(checking?'检查中':'待检查'):f.count}}</span></button>
+    </div>
+    <small v-if="filter==='updates'&&!checked&&!pending.length">{{checking?'正在查询工坊版本…':'点击「检查更新」获取可更新的模组。'}}</small>
+    <div v-if="rows.length" class="bulk">
+      <NCheckbox :checked="selected.length===rows.length" :indeterminate="selected.length>0&&selected.length<rows.length" @update:checked="selectVisible">全选当前结果 · {{rows.length}}</NCheckbox>
+      <template v-if="selected.length">
+        <strong>已选 {{selected.length}} 项</strong>
+        <NSelect v-if="viewRoom" v-model:value="scope" aria-label="操作世界" class="world-scope" :options="worlds" :disabled="working||!editable"/>
+        <NButton size="small" :disabled="working||!editable||scope==='C'&&!viewRoom?.caves" @click="changeMods(true)">批量启用</NButton>
+        <NButton size="small" :disabled="working||!editable" @click="changeMods(false)">批量停用</NButton>
+        <NButton size="small" :disabled="working||!hasKey||selected.some(m=>!m.ready||clientOnly(m.id))" @click="update(selectedIds,true)">检查前置</NButton>
+        <NButton size="small" :disabled="working||!upgrades.length" @click="update(upgrades)">批量更新 · {{upgrades.length}}</NButton>
+        <NButton size="small" type="error" secondary :disabled="working||!removable.length" @click="removeSelected">批量移除 · {{removable.length}}</NButton>
+        <NButton size="small" text @click="selectVisible(false)">取消选择</NButton>
+        <small v-if="!hasKey">检查前置需要 Steam Web API Key</small>
+      </template>
+      <small v-else>勾选模组可批量操作</small>
+    </div>
+    <div v-if="!rows.length&&!(filter==='updates'&&!checked&&!pending.length)">{{library.items.length?'没有匹配的模组':'模组库为空，添加后可在多个房间共用。'}}
+      <NButton text type="primary" @click="library.items.length?resetFilter():tab='workshop'">{{library.items.length?'清除筛选':'浏览创意工坊'}}</NButton>
+    </div>
     <div v-for="item in rows" :key="item.id" class="mod-row">
       <div class="mod-identity">
+        <NCheckbox :checked="picked.has(item.id)" :aria-label="'选择模组 '+item.id" @update:checked="v=>toggle(item.id,v)"/>
         <button type="button" class="mod-cover" :aria-label="'查看模组详情 '+item.id" @click="detailId=item.id">
           <img v-if="covers[item.id]" :key="covers[item.id]" :src="covers[item.id]" alt="" width="72" height="72"
             loading="lazy" decoding="async" referrerpolicy="no-referrer" @error="coverFailed(item.id)"/>
@@ -354,16 +493,22 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
           <button type="button" class="mod-name" @click="detailId=item.id"><strong>{{item.name||records[item.id]?.name||'工坊模组 '+item.id}}</strong></button>
           <p>{{[item.id,item.author,item.version,item.bytes!=null?(item.bytes/1048576).toFixed(2)+' MiB':''].filter(Boolean).join(' · ')}}</p>
           <p v-if="item.requires?.length">前置 · {{item.requires.map(id=>label(id)+(installed(id)?'':'（缺失）')).join('、')}}</p>
+          <span v-if="item.missing.length" class="warn">前置缺失或不可用 · {{item.missing.map(label).join('、')}}</span>
+          <span v-if="item.inactive.length" class="warn">前置未启用 · {{item.inactive.map(label).join('、')}}</span>
           <span v-if="clientOnly(item.id)" class="warn">仅客户端模组，请取消房间引用后移除。</span>
           <span v-else-if="!item.ready" class="warn">文件不完整，请停用后移除并重新下载</span>
         </div>
       </div>
-      <span class="mod-usage">{{item.rooms.length?'已引用 · '+item.rooms.join('、'):'未被房间引用'}}</span>
+      <div class="mod-usage">
+        <strong v-if="item.state" :class="{enabled:item.state.enabled}">{{item.state.text}}</strong>
+        <small v-if="item.state?.cave&&!viewRoom?.caves">洞穴已关闭，保留勾选</small>
+        <small>{{item.references.length?'已引用 · '+item.references.join('、'):item.used?'草稿已勾选':'未被房间引用'}}</small>
+      </div>
       <small class="mod-status">{{status(item)}}</small>
       <div class="mod-actions">
         <NButton v-if="item.ready&&!clientOnly(item.id)" class="check-requires" size="small" :loading="planning===item.id" :disabled="locked||checking||updating" @click="run('repair',item.id)">检查前置</NButton>
         <NButton v-if="!clientOnly(item.id)" size="small" :disabled="locked||checking||updating" @click="update([item.id])">{{status(item)==='可更新'?'更新':'重新下载'}}</NButton>
-        <NButton size="small" :disabled="locked||updating||!!item.rooms.length" @click="run('remove',item.id)">移除</NButton>
+        <NButton size="small" :disabled="working||item.used" @click="run('remove',item.id)">移除</NButton>
       </div>
     </div>
   </article>
@@ -392,7 +537,7 @@ form .n-input{min-width:0;flex:1}
   .mod-actions{grid-column:1/-1;gap:8px}
 }
 .mod-identity{display:flex;align-items:center;gap:14px;min-width:0}
-.mod-identity>div{min-width:0;display:grid;gap:4px}
+.mod-identity>div:last-child{min-width:0;display:grid;gap:4px;flex:1}
 .mod-identity p{margin:0}
 .mod-cover{flex:none;display:grid;place-items:center;width:72px;height:72px;overflow:hidden;background:var(--bg);color:var(--sub);border-radius:var(--dst-radius-detail);outline:1px solid var(--line);outline-offset:-1px}
 .mod-cover img{width:100%;height:100%;object-fit:cover}
@@ -421,4 +566,20 @@ progress{width:100%;height:6px;accent-color:var(--accent)}
 .catalog p{margin:0;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;min-height:4.8em}
 .catalog small{display:block;color:var(--sub)}
 @media(max-width:560px){form{flex-wrap:wrap}form .n-input{flex-basis:100%}}
+.library-head,.room-context,.filter-list,.bulk{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.library-head h2{margin-right:auto}
+.room-context,.bulk{font-size:14px}
+.room-context small{flex:1 1 310px}
+.filter-list{gap:6px}
+.filter-list button{cursor:pointer;border:1px solid var(--line);border-radius:var(--dst-radius-pill);padding:5px 12px;font-size:14px}
+.filter-list button span{font-size:13px;margin-left:4px;font-variant-numeric:tabular-nums}
+.filter-list button:hover:not(:disabled),.filter-list button[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 10%,transparent);color:var(--accent);border-color:var(--accent)}
+.filter-list button:disabled{cursor:default;opacity:.55}
+.bulk{background:var(--bg);border-radius:var(--dst-radius-group);padding:11px 14px}
+.bulk strong,.mod-usage .enabled{color:var(--accent)}
+.bulk .world-scope{width:min(100%,160px)}
+.mod-usage{display:grid;gap:2px}
+.mod-usage small{line-height:1.5}
+.mod-identity .n-checkbox{flex:none}
+@container(max-width:500px){.library-head .filter-mods{order:4;width:100%}.bulk{gap:8px}.mod-identity .n-checkbox{margin-right:2px}}
 </style>
