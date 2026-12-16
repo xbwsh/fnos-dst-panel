@@ -432,8 +432,7 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
       <NButton v-if="parseId(term)&&!clientOnly(parseId(term))" :disabled="loading||locked||updating||!!queued(parseId(term))||!library.steam" @click="run('add',term)"><Download :size="16"/> 下载模组</NButton>
     </form>
     <small v-if="trending" role="status">正在加载热门模组…</small>
-    <small v-else-if="loading" role="status">正在连接 Steam，遇到网络故障会自动重试…</small>
-    <small v-else-if="summary">{{summary}}</small>
+    <small v-else-if="!loading && summary">{{summary}}</small>
     <p v-if="panel.management&&!library.steam">需要先到 <RouterLink to="/tools">安装与更新</RouterLink> 安装 SteamCMD。</p>
     <p v-else>下载前会检查 Steam 声明的前置模组，过滤仅客户端模组。点击封面或名称查看详情。</p>
     <template v-if="page">
