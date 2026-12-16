@@ -305,16 +305,16 @@ async function review(id:string,mode:'add'|'repair'|'update'){
   if(main.installed!==(mode!=='add'))throw Error('模组库已变更，请刷新后重试')
   const deps=list.slice(0,-1)
   const missing=deps.filter(m=>!m.installed)
-  const title=missing.length?'需要下载 '+missing.length+' 个前置模组':repair?'前置检查完成':'下载模组'
   const lines=[(main.name||'工坊模组')+' · '+id,
     ...deps.map(m=>(m.installed?'已安装':'待下载')+' · '+(m.name||'工坊模组')+'（'+m.id+'）')]
   if(!deps.length)lines.push('Steam 未列出前置模组。')
   if(repair&&!missing.length){
     notice.value=lines.join(' · ')
-  }else if(!upgrade||missing.length){
+  }else if(missing.length){
+    const title='需要下载 '+missing.length+' 个前置模组'
     lines.push(upgrade?'先安装缺少的前置，再更新此模组。':'按上列顺序下载，已安装的前置会跳过。不会自动修改房间。')
     lines.push('请确认信任这些模组的来源，启用后专服会执行其代码。')
-    if(!await controls.requestConfirm(title,lines.join('\n'),missing.length?(upgrade?'补齐并更新':repair?'下载前置':'一起下载'):'开始下载')||gone)return false
+    if(!await controls.requestConfirm(title,lines.join('\n'),upgrade?'补齐并更新':repair?'下载前置':'一起下载')||gone)return false
   }
   if((stop.value&&updating.value)||gone)return false
   await postRoom(['workshop',upgrade?'upgrade':'bundle',plan.plan].join('\n'))

@@ -12,6 +12,7 @@ async function test(browser){
  let keyConfigured=false
  let trendRequests=0
  let delayTrend=false
+ let downloadCase='missing'
  let proxyTestBody='',savedProxy=''
  let scanned=false,score=null,scanCount=0
  page.on('dialog',async d=>{errors.push(d.message());await d.dismiss()})
@@ -96,7 +97,11 @@ async function test(browser){
     {id:'123',image:'https://images.steamusercontent.com/fixture.png',manifest:'123'},
     {id:'777',image:'https://images.steamusercontent.com/broken.png'}
   ]}})
-  if(body==='catalog\nplan\n456')return route.fulfill({json:{ticket:'55'}})
+  if(body==='catalog\nplan\n456')return route.fulfill({json:{ticket:downloadCase==='missing'?'55':downloadCase}})
+  if(body==='catalog\npoll\nempty'||body==='catalog\npoll\ninstalled'){
+    const deps=body.endsWith('installed')?[{id:'777',name:'前置库',installed:true}]:[]
+    return route.fulfill({json:{plan:deps.length?'59':'58',items:[...deps,{id:'456',name:'在线测试模组',installed:false}]}})
+  }
   if(body==='catalog\npoll\n55')return route.fulfill({json:{plan:'55',items:[{id:'777',name:'前置库',installed:true},{id:'888',name:'新前置',installed:false},{id:'456',name:'在线测试模组',installed:false}]}})
   if(body==='catalog\nplan\n123')return route.fulfill({json:{ticket:'56'}})
   if(body==='catalog\npoll\n56')return route.fulfill({json:{plan:'56',items:[{id:'888',name:'新前置',installed:false},{id:'123',name:'测试模组',installed:true}]}})
@@ -297,7 +302,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.12.3.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.12.4.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -380,7 +385,7 @@ async function test(browser){
    assert.ok(layout.columns>=min&&layout.width<400)
    if(width===1920){
      await page.locator('.worldCard img').first().evaluate(img=>img.decode())
-     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.12.3.png'})
+     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.12.4.png'})
      await page.locator('#worldSearch').fill('season_start')
      await page.locator('#generation').click()
      await page.locator('#worldSearch').fill('season_start')
@@ -440,7 +445,7 @@ async function test(browser){
    assert.ok(await page.locator('#starPanel').evaluate(el=>el.scrollWidth<=el.clientWidth))
    const card=page.locator('#jitPanel')
    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
-   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.12.3-'+width+'.png'})
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.12.4-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
@@ -575,7 +580,7 @@ async function test(browser){
  await page.locator('.shell:not(.dark)').waitFor()
  await page.waitForTimeout(350)
  await checkFixedHeader()
- if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.12.3.png',fullPage:true})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.12.4.png',fullPage:true})
  for(const n of ['5','15','30','60'])await pick('趋势时间范围','最近 '+n+' 分钟')
  for(const i of ['CPU 趋势','内存趋势','模拟速度趋势','实体趋势','玩家趋势'])await pick('趋势指标',i)
  await page.getByText('玩家峰值 2 人').waitFor()
@@ -757,7 +762,7 @@ async function test(browser){
      await page.setViewportSize({width,height:width===390?1700:1080})
      await settings.screenshot({path:'dist/proxy-'+width+'.png'})
    }
-   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.12.3.png'})
+   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.12.4.png'})
  }
  await page.setViewportSize({width:390,height:820})
  await proxy.fill('other.test')
@@ -790,15 +795,25 @@ async function test(browser){
  assert(await page.locator('.workshop').first().evaluate(e=>e.scrollWidth<=e.clientWidth+1))
  if(process.env.MOD_PREVIEW){
    await page.waitForTimeout(450)
-   await page.screenshot({path:'dist/mods-0.12.3.png'})
+   await page.screenshot({path:'dist/mods-0.12.4.png'})
  }
  await page.locator('.catalog-open').click()
  await profile.getByText('98.0%',{exact:true}).waitFor()
  assert.equal(await profile.locator('#untrusted').count(),0)
  assert.match(await profile.innerText(),/untrusted/)
  assert(await page.locator('.n-drawer').evaluate(el=>el.getBoundingClientRect().width<=innerWidth&&el.scrollWidth<=el.clientWidth+1))
- await page.keyboard.press('Escape')
+ downloadCase='empty'
+ const direct=page.waitForRequest(req=>req.postData()==='workshop\nbundle\n58')
+ await page.locator('.n-drawer-footer button').click()
+ await direct
+ assert(!await page.locator('#question-title').isVisible())
  await profile.waitFor({state:'hidden'})
+ downloadCase='installed'
+ const skip=page.waitForRequest(req=>req.postData()==='workshop\nbundle\n59')
+ await page.getByRole('button',{name:'下载',exact:true}).click()
+ await skip
+ assert(!await page.locator('#question-title').isVisible())
+ downloadCase='missing'
  await libraryTab()
  await page.locator('.mod-library .filter-mods input').fill('前置库')
  await workshopTab()
