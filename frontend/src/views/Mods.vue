@@ -5,6 +5,7 @@ const coverCache=new Map<string,{url:string,expires:number}>()
 
 <script setup lang="ts">
 import {computed,inject,ref,onBeforeUnmount,watch} from 'vue'
+import ModTransfer from './ModTransfer.vue'
 import ModDetail from './ModDetail.vue'
 import {useRoute,useRouter} from 'vue-router'
 import {closure,usage,planChange,type Side} from '../management/library'
@@ -64,7 +65,6 @@ const status=(m:Workshop['items'][number])=>{
 }
 const pending=computed(()=>library.value.items.filter(m=>status(m)==='可更新'))
 const size=(v:number)=>!v?'':v<1048576?Math.ceil(v/1024)+' KiB':(v/1048576).toFixed(2)+' MiB'
-const total=computed(()=>job.value&&records.value[job.value.id]?.bytes||0)
 const delay=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms))
 let gone=false
 onBeforeUnmount(()=>{gone=true;stop.value=true})
@@ -281,6 +281,26 @@ async function removeSelected(){
   }catch(e){error.value='已移除 '+done+' 个，后续已停止。'+(e as Error).message}
   finally{progress.value='';await panel.refresh();busy.value=false}
 }
+// Attach the whole queue to the selected mod, including its prerequisites.
+const visibleIds=computed(()=>new Set((tab.value==='library'?rows.value:page.value?results.value:[]).map(m=>m.id)))
+const owner=computed(()=>{
+  const j=job.value
+  if(!j||j.stage==='done')return ''
+  return [j.rootId,j.id].find(id=>visibleIds.value.has(id))??''
+})
+const transfer=computed(()=>{
+  const j=job.value
+  if(!j||j.stage==='done')return null
+  const current=results.value.find(m=>m.id===j.id)??records.value[j.id]
+  return {
+    job:j,total:current?.bytes||0,name:current?.name||label(j.id),
+    busy:busy.value||updating.value&&j.stage!=='running',
+    canRetry:!clientOnly(j.id)&&!j.message.includes('仅供客户端'),
+    onCancel:(id:string)=>run('cancel',id),
+    onRetry:()=>j.update?update([j.rootId]):run(installed(j.rootId)?'repair':'add',j.rootId)
+  }
+})
+const showPlanning=computed(()=>planning.value&&!progress.value&&!visibleIds.value.has(planning.value))
 async function review(id:string,mode:'add'|'repair'|'update'){
   const repair=mode==='repair',upgrade=mode==='update'
   if(clientOnly(id))throw Error(clientNotice)
@@ -396,22 +416,12 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
     :image="covers[detailId]||remoteDetail?.image" :author="remoteDetail?.author" :description="remoteDetail?.description"
     :legacy="remoteDetail?.legacy" :locked="locked||updating||clientOnly(detailId)" :library="library" :query="queryWorkshop"
     @close="detailId=''" @locate="locate" @download="download"/>
-  <div v-if="job||error||planning||notice||progress" class="feedback">
-    <div v-if="job" class="task" role="status" :class="{warn:job.stage==='failed'}">
-      <div class="flex flex-wrap justify-between items-center gap-2">
-        <span><template v-if="job.count>1">{{job.position}} / {{job.count}} · </template>{{job.id}} · {{job.message}} <template v-if="job.stage==='running'"> · {{job.elapsed}} 秒</template></span>
-        <NButton v-if="job.control" size="small" :disabled="busy||!job.control.canCancel" @click="run('cancel',job.control.id)">{{job.control.cancelling?'正在取消':'取消下载'}}</NButton>
-        <NButton v-else-if="(job.stage==='failed'||job.stage==='cancelled')&&!clientOnly(job.id)&&!job.message.includes('仅供客户端')" size="small" :disabled="locked" @click="job.update?update([job.rootId]):run(installed(job.rootId)?'repair':'add',job.rootId)">重新下载</NButton>
-      </div>
-      <template v-if="job.stage==='running'">
-        <small v-if="job.bytes">已写入 {{size(job.bytes)}} <template v-if="total"> / {{size(total)}} · 约 {{Math.min(99,Math.floor(job.bytes*100/total))}}%</template></small>
-        <progress :value="total?Math.min(job.bytes,total):undefined" :max="total||1" aria-label="正在下载"/>
-      </template>
-    </div>
+  <div v-if="(transfer&&!owner)||error||showPlanning||notice||progress" class="feedback">
+    <ModTransfer v-if="transfer&&!owner" v-bind="transfer" fallback/>
     <div v-if="progress" role="status" class="flex gap-2 flex-wrap items-center">{{progress}}
       <NButton v-if="updating" size="small" :disabled="stop" @click="stop=true">{{stop?'即将停止':'停止排队'}}</NButton>
     </div>
-    <p v-if="planning&&!progress" role="status">正在检查 {{label(planning)}} 的前置模组…</p>
+    <p v-if="showPlanning" role="status">正在检查 {{label(planning)}} 的前置模组…</p>
     <p v-if="notice" role="status">{{notice}}</p>
     <p v-if="error" role="alert" class="warn">{{error}}</p>
   </div>
@@ -443,16 +453,19 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
       </div>
       <p v-if="!results.length">没有找到匹配的饥荒联机版模组。</p>
       <div class="catalog">
-        <section v-for="m in results" :key="m.id">
+        <section v-for="m in results" :key="m.id" :class="{downloading:owner===m.id&&job?.stage==='running'}">
           <button type="button" class="catalog-open" @click="detailId=m.id">
             <img v-if="m.image" :src="m.image" alt="" loading="lazy" referrerpolicy="no-referrer" @error="($event.target as HTMLImageElement).hidden=true"/>
             <span><strong>{{m.name||m.id}}</strong><small>{{m.author||m.id}}</small></span>
           </button>
-          <p :title="m.description">{{m.description}}</p>
-          <div class="flex items-center justify-between gap-2">
-            <small>{{size(m.bytes)}} · {{new Date(m.updated*1000).toLocaleDateString()}}</small>
-            <NButton size="small" :disabled="locked||updating||installed(m.id)||m.legacy||!library.steam" @click="run('add',m.id)">{{installed(m.id)?'已下载':m.legacy?'旧版暂不支持':'下载'}}</NButton>
-          </div>
+          <ModTransfer v-if="transfer&&owner===m.id" v-bind="transfer"/>
+          <template v-else>
+            <p :title="m.description">{{m.description}}</p>
+            <div class="flex items-center justify-between gap-2">
+              <small>{{size(m.bytes)}} · {{new Date(m.updated*1000).toLocaleDateString()}}</small>
+              <NButton size="small" :loading="planning===m.id" :disabled="locked||updating||installed(m.id)||m.legacy||!library.steam" @click="run('add',m.id)">{{planning===m.id?'检查前置':installed(m.id)?'已下载':m.legacy?'旧版暂不支持':'下载'}}</NButton>
+            </div>
+          </template>
         </section>
       </div>
     </template>
@@ -525,6 +538,7 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
         <NButton v-if="!clientOnly(item.id)" size="small" :disabled="locked||checking||updating" @click="update([item.id])">{{status(item)==='可更新'?'更新':'重新下载'}}</NButton>
         <NButton size="small" :disabled="working||item.used" @click="run('remove',item.id)">移除</NButton>
       </div>
+      <ModTransfer v-if="transfer&&owner===item.id" v-bind="transfer"/>
     </div>
   </article>
 </template>
@@ -560,14 +574,13 @@ form .n-input{min-width:0;flex:1}
 p{color:var(--sub);font-size:14px}
 a{color:var(--accent);font-weight:600}
 a svg{display:inline}
-.task{background:var(--bg);padding:12px 16px;border-radius:var(--dst-radius-group)}
 .warn{color:var(--warn)}
-progress{width:100%;height:6px;accent-color:var(--accent)}
 .catalog{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(min(100%,310px),1fr))}
 .catalog section{display:grid;grid-template-columns:auto 1fr;gap:12px;align-items:center;padding:16px;border:1px solid var(--line);border-radius:var(--dst-radius-group)}
 .mod-tabs{margin-bottom:18px}
 .feedback{margin-bottom:16px;display:grid;gap:8px}
-.feedback .task{background:var(--card);border:1px solid var(--line)}
+.catalog section.downloading{border-color:color-mix(in srgb,var(--accent) 55%,var(--line));background:color-mix(in srgb,var(--accent) 4%,var(--card))}
+.catalog .transfer{align-self:stretch;align-content:center;min-height:109px}
 .catalog-open{grid-column:1/-1;display:flex;align-items:center;gap:12px}
 .catalog-open img{flex:none}
 .catalog-open,.mod-cover,.mod-name{text-align:left;cursor:pointer}
@@ -576,7 +589,7 @@ progress{width:100%;height:6px;accent-color:var(--accent)}
 .mod-cover:hover{outline:2px solid var(--accent)}
 .catalog-open:focus-visible,.mod-cover:focus-visible,.mod-name:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .catalog img{width:64px;height:64px;object-fit:cover;border-radius:var(--dst-radius-control)}
-.catalog p,.catalog div:last-child{grid-column:1/-1}
+.catalog p,.catalog section>div:last-child{grid-column:1/-1}
 .catalog p:empty{display:none}
 .catalog p{margin:0;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;min-height:4.8em}
 .catalog small{display:block;color:var(--sub)}

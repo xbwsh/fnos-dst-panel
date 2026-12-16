@@ -5,7 +5,7 @@ async function test(browser){
  const page=await browser.newPage({viewport:{width:1180,height:820}})
  page.setDefaultTimeout(3500)
  const errors=[],posts=[]
- let batchFixture=false,batchJob=null
+ let batchFixture=false,batchJob=null,cardJob=null
  const batchItems=[{id:'123',ready:true,name:'测试模组',manifest:'1',requires:['777']},{id:'777',ready:true,manifest:'1',name:'前置库'},{id:'999',ready:true,name:'临时模组',manifest:'1'}]
  let coverRequests=0
  let clientQuery=false
@@ -107,9 +107,9 @@ async function test(browser){
   if(body==='catalog\npoll\n56')return route.fulfill({json:{plan:'56',items:[{id:'888',name:'新前置',installed:false},{id:'123',name:'测试模组',installed:true}]}})
   if(body?.startsWith('catalog\n')&&!body.includes('poll'))clientQuery=body==='catalog\ncheck\n789'
   if(clientQuery&&body?.startsWith('catalog\npoll'))return route.fulfill({json:{rows:[],clientIds:['789'],pages:1}})
-  if(body?.startsWith('catalog\n'))return route.fulfill({json:body.includes('poll')?{rows:[{id:'456',name:'在线测试模组',author:'测试作者',description:'模组介绍与使用说明',bytes:1024,updated:1788888888}],pages:1}:{ticket:'1'}})
+  if(body?.startsWith('catalog\n'))return route.fulfill({json:body.includes('poll')?{rows:[{id:'456',name:'在线测试模组',author:'测试作者',description:'模组介绍与使用说明',bytes:16777216,updated:1788888888}],pages:1}:{ticket:'1'}})
   if(path==='api/rooms'&&route.request().method()==='POST')posts.push(route.request().postData())
-  const data={'api/rooms':{rooms,workshop:batchFixture?{items:batchItems,steam:true,job:batchJob}:{items:[{id:'123',ready:true,name:'测试模组',requires:['777']},{id:'777',ready:true,name:'前置库'}],steam:true,job:null},globalRev:'r1',starEngine:{installed:'1.2.2',version:'1.2.2',checkedAt},engine:{installed:'3.4.3',checkedAt,version:'3.4.3',autoUpdate:posts.includes('engine\nauto-on')},nextPort:11001,benchmark:{result:score}},'api/snapshot':{writable:true,available:8100000,cores:4,total:16777216,disk:450000000,load1:0.65,system:'1.2',cpu:'示例处理器',arch:'x86_64'},'api/steam':{updates:{checkedAt,steam:1794537082,game:27075230},version:'1794537082',installed:true,status:'',ld32:true,logs:[],game:{ready:true,task:'',logs:[],build:'26971990',version:'719123'}}}
+  const data={'api/rooms':{rooms,workshop:batchFixture?{items:batchItems,steam:true,job:batchJob}:{items:[{id:'123',ready:true,name:'测试模组',requires:['777']},{id:'777',ready:true,name:'前置库'}],steam:true,job:cardJob},globalRev:'r1',starEngine:{installed:'1.2.2',version:'1.2.2',checkedAt},engine:{installed:'3.4.3',checkedAt,version:'3.4.3',autoUpdate:posts.includes('engine\nauto-on')},nextPort:11001,benchmark:{result:score}},'api/snapshot':{writable:true,available:8100000,cores:4,total:16777216,disk:450000000,load1:0.65,system:'1.2',cpu:'示例处理器',arch:'x86_64'},'api/steam':{updates:{checkedAt,steam:1794537082,game:27075230},version:'1794537082',installed:true,status:'',ld32:true,logs:[],game:{ready:true,task:'',logs:[],build:'26971990',version:'719123'}}}
   if(path==='api/snapshot' && holdSnapshot)await holdSnapshot
   if(data[path])return route.fulfill({json:data[path]})
   if(path==='icon.png')return route.fulfill({path:'packaging/fnos/ICON.PNG',contentType:'image/png'})
@@ -302,7 +302,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.12.4.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.12.5.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -385,7 +385,7 @@ async function test(browser){
    assert.ok(layout.columns>=min&&layout.width<400)
    if(width===1920){
      await page.locator('.worldCard img').first().evaluate(img=>img.decode())
-     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.12.4.png'})
+     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.12.5.png'})
      await page.locator('#worldSearch').fill('season_start')
      await page.locator('#generation').click()
      await page.locator('#worldSearch').fill('season_start')
@@ -445,7 +445,7 @@ async function test(browser){
    assert.ok(await page.locator('#starPanel').evaluate(el=>el.scrollWidth<=el.clientWidth))
    const card=page.locator('#jitPanel')
    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
-   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.12.4-'+width+'.png'})
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.12.5-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
@@ -580,7 +580,7 @@ async function test(browser){
  await page.locator('.shell:not(.dark)').waitFor()
  await page.waitForTimeout(350)
  await checkFixedHeader()
- if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.12.4.png',fullPage:true})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.12.5.png',fullPage:true})
  for(const n of ['5','15','30','60'])await pick('趋势时间范围','最近 '+n+' 分钟')
  for(const i of ['CPU 趋势','内存趋势','模拟速度趋势','实体趋势','玩家趋势'])await pick('趋势指标',i)
  await page.getByText('玩家峰值 2 人').waitFor()
@@ -762,7 +762,7 @@ async function test(browser){
      await page.setViewportSize({width,height:width===390?1700:1080})
      await settings.screenshot({path:'dist/proxy-'+width+'.png'})
    }
-   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.12.4.png'})
+   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.12.5.png'})
  }
  await page.setViewportSize({width:390,height:820})
  await proxy.fill('other.test')
@@ -795,7 +795,7 @@ async function test(browser){
  assert(await page.locator('.workshop').first().evaluate(e=>e.scrollWidth<=e.clientWidth+1))
  if(process.env.MOD_PREVIEW){
    await page.waitForTimeout(450)
-   await page.screenshot({path:'dist/mods-0.12.4.png'})
+   await page.screenshot({path:'dist/mods-0.12.5.png'})
  }
  await page.locator('.catalog-open').click()
  await profile.getByText('98.0%',{exact:true}).waitFor()
@@ -814,7 +814,30 @@ async function test(browser){
  await skip
  assert(!await page.locator('#question-title').isVisible())
  downloadCase='missing'
+ cardJob={id:'888',rootId:'456',count:2,position:1,stage:'running',message:'正在连接 Steam 创意工坊',elapsed:3,bytes:0,control:{id:'task-456',canCancel:true}}
+ await refresh.click()
+ const activeCard=page.locator('.catalog section.downloading')
+ await activeCard.locator('.pending').waitFor()
+ assert.match(await activeCard.innerText(),/前置 · 888/)
+ assert.equal(await page.locator('.feedback .transfer').count(),0)
+ await page.emulateMedia({reducedMotion:'reduce'})
+ assert.equal(await activeCard.locator('.pending').evaluate(e=>getComputedStyle(e).animationName),'none')
+ await page.emulateMedia({reducedMotion:'no-preference'})
+ cardJob={...cardJob,id:'456',position:2,bytes:10485760,elapsed:15,message:'正在下载模组文件'}
+ await refresh.click()
+ await activeCard.getByText('约 62%',{exact:true}).waitFor()
+ assert.equal(await activeCard.locator('[role=progressbar]').getAttribute('aria-valuenow'),'62')
+ assert(await activeCard.getByText('取消下载',{exact:true}).isVisible())
+ await page.waitForTimeout(550)
+ if(process.env.TRANSFER_PREVIEW)await activeCard.screenshot({path:'dist/transfer-card.png'})
+ await page.setViewportSize({width:390,height:820})
+ assert(await activeCard.evaluate(e=>e.scrollWidth<=e.clientWidth+1))
+ await page.setViewportSize({width:1366,height:820})
  await libraryTab()
+ await page.locator('.feedback .transfer').getByText('取消下载',{exact:true}).waitFor()
+ cardJob=null
+ await refresh.click()
+ await page.locator('.feedback .transfer').waitFor({state:'hidden'})
  await page.locator('.mod-library .filter-mods input').fill('前置库')
  await workshopTab()
  assert(await page.locator('.catalog-open').isVisible())
