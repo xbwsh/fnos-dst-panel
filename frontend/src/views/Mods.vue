@@ -141,19 +141,33 @@ watch(()=>library.value.items.map(m=>m.id).join(','),(_,previous)=>{
   }
   void loadCovers()
 },{immediate:true})
-async function browse(n=1){
+let browsed=false
+const trending=ref(false)
+watch([tab,hasKey],([view,key])=>{
+  if(view==='workshop'&&key&&!browsed&&!term.value.trim())void browse(1,true)
+},{immediate:true})
+async function browse(n=1,automatic=false){
   if(loading.value)return
-  loading.value=true;error.value='';summary.value=''
+  browsed=true
+  trending.value=automatic
+  loading.value=!automatic
+  error.value='';summary.value=''
   if(n===1)query.value=term.value.trim()
   try{
     const id=parseId(query.value)
     if(!id&&hasKey.value===false)return
     const data=await catalog(id?['check',id]:[sort.value,String(n),query.value])
+    if(automatic&&!trending.value)return // Manual search supersedes the first page.
     if(id&&clientOnly(id))throw Error(clientNotice)
     summary.value=routeInfo(data)
     results.value=data.rows.filter((m:Remote)=>!clientOnly(m.id));page.value=n;pages.value=data.pages
-  }catch(e){error.value=(e as Error).message;page.value=0;results.value=[]}
-  finally{loading.value=false}
+  }catch(e){
+    if(automatic&&!trending.value)return
+    error.value=(e as Error).message;page.value=0;results.value=[]
+  }finally{
+    if(automatic)trending.value=false
+    else loading.value=false
+  }
 }
 async function scan(){
   checking.value=true;error.value='';checked.value=false
@@ -412,10 +426,11 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
       <NSelect v-if="hasKey!==false" v-model:value="sort" :disabled="loading" aria-label="工坊排序" class="sort-picker"
         :options="[{value:'trend',label:'热门排行'},{value:'mostrecent',label:'最新发布'},{value:'lastupdated',label:'最近更新'}]"
         @update:value="browse()"/>
-      <NButton attr-type="submit" type="primary" :disabled="hasKey===false&&!parseId(term)" :loading="loading">{{hasKey===false?'查询详情':term.trim()?'搜索':'浏览热门'}}</NButton>
+      <NButton attr-type="submit" type="primary" :disabled="hasKey===false&&!parseId(term)||trending&&!term.trim()" :loading="loading">{{hasKey===false?'查询详情':term.trim()?'搜索':sort==='trend'?'浏览热门':'浏览排行'}}</NButton>
       <NButton v-if="parseId(term)&&!clientOnly(parseId(term))" :disabled="loading||locked||updating||!library.steam" @click="run('add',term)"><Download :size="16"/> 下载模组</NButton>
     </form>
-    <small v-if="loading" role="status">正在连接 Steam，遇到网络故障会自动重试…</small>
+    <small v-if="trending" role="status">正在加载热门模组…</small>
+    <small v-else-if="loading" role="status">正在连接 Steam，遇到网络故障会自动重试…</small>
     <small v-else-if="summary">{{summary}}</small>
     <p v-if="panel.management&&!library.steam">需要先到 <RouterLink to="/tools">安装与更新</RouterLink> 安装 SteamCMD。</p>
     <p v-else>下载前会检查 Steam 声明的前置模组，过滤仅客户端模组。点击封面或名称查看详情。</p>

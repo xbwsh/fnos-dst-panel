@@ -10,6 +10,8 @@ async function test(browser){
  let coverRequests=0
  let clientQuery=false
  let keyConfigured=false
+ let trendRequests=0
+ let delayTrend=false
  let scanned=false,score=null,scanCount=0
  page.on('dialog',async d=>{errors.push(d.message());await d.dismiss()})
  page.on('pageerror',e=>{console.log(e.message);errors.push(e.message)})
@@ -55,6 +57,14 @@ async function test(browser){
       const id=body.split('\n')[2]
       batchItems.splice(batchItems.findIndex(m=>m.id===id),1)
     }
+  }
+  if(body==='catalog\ntrend\n1\n'){
+    trendRequests++
+    if(delayTrend)return route.fulfill({json:{ticket:'slow-hot'}})
+  }
+  if(body==='catalog\npoll\nslow-hot'){
+    await new Promise(resolve=>setTimeout(resolve,900))
+    return route.fulfill({json:{rows:[{id:'9999',name:'延迟热门'}],pages:1}})
   }
   if(body==='catalog\nsettings')return route.fulfill({json:{hasKey:keyConfigured}})
   if(body==='catalog\nnetwork'||body==='catalog\ndiagnose'||body?.startsWith('catalog\nconfigure\n')){
@@ -280,7 +290,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.12.0.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.12.1.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -363,7 +373,7 @@ async function test(browser){
    assert.ok(layout.columns>=min&&layout.width<400)
    if(width===1920){
      await page.locator('.worldCard img').first().evaluate(img=>img.decode())
-     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.12.0.png'})
+     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.12.1.png'})
      await page.locator('#worldSearch').fill('season_start')
      await page.locator('#generation').click()
      await page.locator('#worldSearch').fill('season_start')
@@ -423,7 +433,7 @@ async function test(browser){
    assert.ok(await page.locator('#starPanel').evaluate(el=>el.scrollWidth<=el.clientWidth))
    const card=page.locator('#jitPanel')
    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
-   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.12.0-'+width+'.png'})
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.12.1-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
@@ -558,7 +568,7 @@ async function test(browser){
  await page.locator('.shell:not(.dark)').waitFor()
  await page.waitForTimeout(350)
  await checkFixedHeader()
- if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.12.0.png',fullPage:true})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.12.1.png',fullPage:true})
  for(const n of ['5','15','30','60'])await pick('趋势时间范围','最近 '+n+' 分钟')
  for(const i of ['CPU 趋势','内存趋势','模拟速度趋势','实体趋势','玩家趋势'])await pick('趋势指标',i)
  await page.getByText('玩家峰值 2 人').waitFor()
@@ -683,6 +693,7 @@ async function test(browser){
  await page.locator('.workshop input').first().fill('456')
  await click('查询详情')
  await page.getByText('在线测试模组',{exact:true}).waitFor()
+ assert.equal(trendRequests,0)
  keyConfigured=true
  await page.locator('.catalog-open').click()
  await profile.getByText('98.0%',{exact:true}).waitFor()
@@ -697,7 +708,7 @@ async function test(browser){
  for(const width of [390,1280,1920,3840]){
    await page.setViewportSize({width,height:820})
    assert(await page.locator('.network').evaluate(e=>e.scrollWidth<=e.clientWidth+1))
-   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.12.0.png'})
+   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.12.1.png'})
  }
  await page.setViewportSize({width:390,height:820})
  await page.emulateMedia({colorScheme:'dark'})
@@ -710,6 +721,8 @@ async function test(browser){
  await click('保存网络设置')
  await page.getByText(/已保存。下一次/).waitFor()
  await click('返回模组管理')
+ await page.locator('.catalog-open').first().waitFor()
+ assert.equal(trendRequests,1)
  await page.getByLabel('工坊排序').click()
  await page.locator('.n-base-select-menu:visible').getByText('热门排行',{exact:true}).waitFor()
  await page.waitForTimeout(350)
@@ -724,7 +737,7 @@ async function test(browser){
  assert(await page.locator('.workshop').first().evaluate(e=>e.scrollWidth<=e.clientWidth+1))
  if(process.env.MOD_PREVIEW){
    await page.waitForTimeout(450)
-   await page.screenshot({path:'dist/mods-0.12.0.png'})
+   await page.screenshot({path:'dist/mods-0.12.1.png'})
  }
  await page.locator('.catalog-open').click()
  await profile.getByText('98.0%',{exact:true}).waitFor()
@@ -737,6 +750,7 @@ async function test(browser){
  await page.locator('.mod-library .filter-mods input').fill('前置库')
  await workshopTab()
  assert(await page.locator('.catalog-open').isVisible())
+ assert.equal(trendRequests,1)
  await click('收起结果')
  await page.locator('.workshop input').first().fill('https://steamcommunity.com/sharedfiles/filedetails/?id=456&lang=zh')
  await click('下载模组')
@@ -793,7 +807,17 @@ async function test(browser){
  assert(!await page.getByLabel('地面 123').isChecked())
  assert(!await page.getByLabel('地面 777').isChecked())
  await page.locator('#discard').click()
+ delayTrend=true
  await click('模组管理')
+ await page.getByText('正在加载热门模组…',{exact:true}).waitFor()
+ const late=page.waitForResponse(r=>r.request().postData()==='catalog\npoll\nslow-hot')
+ await page.locator('.workshop input').first().fill('在线测试')
+ await click('搜索')
+ await page.getByText('在线测试模组',{exact:true}).waitFor()
+ await late
+ await page.waitForTimeout(100)
+ assert(await page.getByText('在线测试模组',{exact:true}).isVisible())
+ delayTrend=false
  await libraryTab()
  await page.setViewportSize({width:390,height:820})
  await configureMods.click()
