@@ -89,7 +89,10 @@ dd,.detail b{text-align:right;overflow-wrap:anywhere}
 .plan b{display:block;margin-top:5px}
 article p,details{font-size:14px;margin-top:10px}
 summary{cursor:pointer;color:var(--accent)}
-.shell select{background:var(--card);border:1px solid var(--line);border-radius:var(--dst-radius-control);padding:8px 12px;max-width:100%}
+.shell .sort-picker{width:124px}
+.shell .room-picker{width:min(100%,240px)}
+.shell .trend-picker,.shell .network-picker{width:min(100%,164px)}
+.shell .n-select{max-width:100%;min-width:0}
 @media(max-width:500px){nav svg{display:none}nav a{font-size:12px;padding:7px 4px}}
 
 @media(prefers-reduced-motion:no-preference){

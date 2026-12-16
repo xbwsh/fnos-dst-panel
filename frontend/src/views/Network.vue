@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,onMounted,onBeforeUnmount,ref} from 'vue'
-import {NButton,NInput,NSwitch} from 'naive-ui'
+import {NSelect,NButton,NInput,NSwitch} from 'naive-ui'
 import {Activity,Globe,Server,KeyRound,ArrowRight} from '@lucide/vue'
 import {postRoom} from '../api'
 interface NodeInfo{ip:string,dns:string,ms:number,failed:boolean}
@@ -94,15 +94,12 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(timer)})
         <label>智能网络优化 <NSwitch aria-label="智能网络优化" v-model:value="cfg.enabled" :disabled="!!cfg.proxy||busy"/></label>
         <label>自动故障切换 <NSwitch aria-label="自动故障切换" v-model:value="cfg.failover" :disabled="busy"/></label>
         <label>DNS 解析方式
-          <select v-model="dns" :disabled="!!cfg.proxy||!cfg.enabled||busy">
-            <option v-for="m in modes" :key="m" :value="m">{{displayDNS(m)}}</option>
-            <option value="custom">自定义 DNS</option>
-          </select>
+          <NSelect v-model:value="dns" aria-label="DNS 解析方式" class="network-picker" :disabled="!!cfg.proxy||!cfg.enabled||busy"
+            :options="[...modes.map(value=>({value,label:displayDNS(value)})),{label:'自定义 DNS',value:'custom'}]"/>
         </label>
         <label>定期健康检查
-          <select v-model="cfg.interval" :disabled="busy">
-            <option :value="0">关闭</option><option v-for="m in [15,30,60,120]" :key="m" :value="m">每 {{m}} 分钟</option>
-          </select>
+          <NSelect v-model:value="cfg.interval" aria-label="定期健康检查" class="network-picker" :disabled="busy"
+            :options="[0,15,30,60,120].map(value=>({value,label:value?'每 '+value+' 分钟':'关闭'}))"/>
         </label>
         <label v-if="dns==='custom'">DNS 服务器 IP
           <NInput v-model:value="custom" placeholder="IPv4 或 IPv6" :disabled="!!cfg.proxy||!cfg.enabled||busy"/>
@@ -128,8 +125,7 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(timer)})
 .summary,.line,label{justify-content:space-between}
 .summary{background:color-mix(in srgb,var(--accent) 6%,var(--card))}
 .fields{grid-template-columns:repeat(2,minmax(0,1fr));margin:20px 0;gap:16px 36px}
-label,select{min-width:0}
-select{padding:6px 10px;border-radius:var(--dst-radius-control);border:1px solid var(--line);background:var(--card);color:var(--fg)}
+label{min-width:0}
 p,small{color:var(--sub)}
 small{display:block;font-size:13px}
 h3{font-weight:650;font-size:16px}

@@ -1,5 +1,5 @@
 appname               = dstpanel
-version               = 0.10.1
+version               = 0.10.2
 display_name          = 饥荒联机版开服管理
 desc                  = 管理饥荒联机版专服、LuaJIT 引擎、在线玩家、进程资源和崩溃自动重启，安装、更新和校验原版专服与 SteamCMD。
 platform              = x86

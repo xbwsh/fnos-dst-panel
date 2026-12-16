@@ -6,7 +6,7 @@ const coverCache=new Map<string,{url:string,expires:number}>()
 <script setup lang="ts">
 import {computed,inject,ref,onBeforeUnmount,watch} from 'vue'
 import {useRouter} from 'vue-router'
-import {NButton,NInput} from 'naive-ui'
+import {NSelect,NButton,NInput} from 'naive-ui'
 import {Download,Puzzle} from '@lucide/vue'
 import {controlsKey} from '../management/context'
 import {usePanel} from '../stores/panel'
@@ -260,9 +260,9 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
     <p v-if="hasKey===false">按名称搜索或查看排行，请先<RouterLink to="/network">配置 Steam Web API Key</RouterLink>。也可以直接输入工坊 ID 或物品链接。</p>
     <form @submit.prevent="browse()">
       <NInput v-model:value="term" :placeholder="hasKey===false?'输入工坊 ID 或物品链接':'输入模组名称、工坊 ID 或链接'" clearable/>
-      <select v-if="hasKey!==false" v-model="sort" :disabled="loading" aria-label="工坊排序" @change="browse()">
-        <option value="trend">热门排行</option><option value="mostrecent">最新发布</option><option value="lastupdated">最近更新</option>
-      </select>
+      <NSelect v-if="hasKey!==false" v-model:value="sort" :disabled="loading" aria-label="工坊排序" class="sort-picker"
+        :options="[{value:'trend',label:'热门排行'},{value:'mostrecent',label:'最新发布'},{value:'lastupdated',label:'最近更新'}]"
+        @update:value="browse()"/>
       <NButton attr-type="submit" type="primary" :disabled="hasKey===false&&!parseId(term)" :loading="loading">{{hasKey===false?'查询详情':term.trim()?'搜索':'浏览热门'}}</NButton>
       <NButton v-if="parseId(term)&&!clientOnly(parseId(term))" :disabled="loading||locked||updating||!library.steam" @click="run('add',term)"><Download :size="16"/> 下载模组</NButton>
     </form>
@@ -312,9 +312,8 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
       <NInput v-if="library.items.length" v-model:value="search" class="filter-mods" placeholder="搜索名称、作者或 ID" clearable/>
     </div>
     <div v-if="draft||panel.rooms.length" class="flex items-center flex-wrap gap-3">
-      <select v-if="!draft" v-model="roomId" aria-label="选择房间">
-        <option v-for="room in panel.rooms" :key="room.id" :value="room.id" :disabled="!!room.phase&&room.phase!=='failed'">{{room.name}}{{room.phase&&room.phase!=='failed'?' · 请先停服':''}}</option>
-      </select>
+      <NSelect v-if="!draft" v-model:value="roomId" aria-label="选择房间" placeholder="选择房间" class="room-picker"
+        :options="panel.rooms.map(r=>({value:r.id,label:r.name+(r.phase&&r.phase!=='failed'?' · 请先停服':''),disabled:!!r.phase&&r.phase!=='failed'}))"/>
       <NButton type="primary" :disabled="!draft&&!target" @click="configure">{{draft?'继续配置房间模组':'配置房间模组'}}</NButton>
     </div>
     <p v-if="planning&&installed(planning)" role="status">正在检查 {{label(planning)}} 的前置模组…</p>
@@ -363,7 +362,6 @@ a svg{display:inline}
 .task{background:var(--bg);padding:12px 16px;border-radius:var(--dst-radius-group)}
 .warn{color:var(--warn)}
 progress{width:100%;height:6px;accent-color:var(--accent)}
-select{max-width:100%;padding:5px;background:var(--card);border:1px solid var(--line);border-radius:var(--dst-radius-control)}
 .catalog{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(min(100%,310px),1fr))}
 .catalog section{display:grid;grid-template-columns:auto 1fr;gap:12px;align-items:center;padding:16px;border:1px solid var(--line);border-radius:var(--dst-radius-group)}
 .catalog section:not(:has(img:not([hidden]))) .workshop-title{grid-column:1/-1}

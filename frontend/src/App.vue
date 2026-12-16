@@ -6,6 +6,7 @@ import {ArrowUpRight,CodeXml,Activity,LayoutDashboard,PanelLeft,Puzzle,Network,P
 import {usePanel} from './stores/panel'
 import {useRoute} from 'vue-router'
 import {controlsKey} from './management/context'
+import ControlSelects from './management/ControlSelects.vue'
 import PanelConfirm from './views/PanelConfirm.vue'
 import {readRoomPassword} from './api'
 import {bindControls} from './management/controls.js'
@@ -20,7 +21,7 @@ const themeOverrides:GlobalThemeOverrides={
   Dialog:{borderRadius:'var(--dst-radius-surface)'},
   Card:{borderRadius:'var(--dst-radius-surface)'}
 }
-const credit='v0.10.1 · 关东'
+const credit='v0.10.2 · 关东'
 const repository='https://github.com/xbwsh/fnos-dst-panel'
 const panel=usePanel()
 const route=useRoute()
@@ -69,6 +70,7 @@ watch(visibility,v=>{if(v==='visible')reload()})
 <template>
 <NConfigProvider :theme-overrides="themeOverrides" :theme="dark?darkTheme:null">
 <PanelConfirm ref="confirmation"/>
+<ControlSelects :root="root"/>
 <div class="shell" :class="{dark,collapsed,editing:editorVisible}">
   <aside>
     <div class="brand"><img :src="'/app/dstpanel/icon.png'"  alt=""><b>饥荒联机版<br>开服管理</b></div>

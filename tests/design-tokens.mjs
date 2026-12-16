@@ -9,6 +9,7 @@ const tokens=new Set([...read('tokens.css').matchAll(/(--dst-radius-[\w-]+)\s*:/
 assert.ok(tokens.size,'Missing radius tokens')
 function check(source,file){
   const failures=[]
+  if(file.endsWith('.vue'))assert.doesNotMatch(source,/<select[\s>]/i,file+' 请统一使用 Naive UI NSelect')
   const code=source.replace(/\/\*[\s\S]*?\*\//g,m=>m.replace(/[^\n]/g,' '))
   const fail=m=>failures.push(file+':'+code.slice(0,m.index).split('\n').length+' '+m[0].trim())
   for(const m of code.matchAll(/\b(?:border(?:-[\w-]+)?-radius|border\w*Radius\w*)['"]?\s*[:=]\s*['"]?([^;,'"}\n]+)/gi)){

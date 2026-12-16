@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,ref,watch} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
-import {NButton} from 'naive-ui'
+import {NSelect,NButton} from 'naive-ui'
 import {usePanel} from '../stores/panel'
 import {runtime,postRoom,size,type History} from '../api'
 import Device from './Device.vue'
@@ -115,9 +115,8 @@ const pct=(n:number|null)=>n==null?'—':n.toFixed(1)+'%'
 <template v-else>
 <div class="flex items-center justify-between gap-3 my-5 flex-wrap">
  <h2>世界实时监控</h2>
- <select v-if="panel.rooms.length" v-model="selected" aria-label="监控房间">
-  <option v-for="r in panel.rooms" :key="r.id" :value="r.id">{{r.name}}</option>
- </select>
+ <NSelect v-if="panel.rooms.length" v-model:value="selected" aria-label="监控房间" class="room-picker"
+   :options="panel.rooms.map(r=>({value:r.id,label:r.name}))"/>
 </div>
 <p v-if="!room">请选择房间，或到运行概览新建房间。</p>
 <p v-else-if="!live">房间未运行，启动后可查看实时数据。<RouterLink to="/" class="primary">返回运行概览</RouterLink></p>
@@ -135,8 +134,10 @@ const pct=(n:number|null)=>n==null?'—':n.toFixed(1)+'%'
  <p v-if="!focusReport.risk">{{focusReport.explanation}}</p>
 </article>
 <div class="flex items-center gap-3 my-4 flex-wrap">
- <select v-model="metric" aria-label="趋势指标"><option :value="1">CPU 趋势</option><option :value="2">内存趋势</option><option :value="3">模拟速度趋势</option><option :value="4">实体趋势</option><option :value="5">玩家趋势</option></select>
- <select v-model="minutes" aria-label="趋势时间范围"><option v-for="n in [5,15,30,60]" :key="n" :value="n">最近 {{n}} 分钟</option></select>
+ <NSelect v-model:value="metric" aria-label="趋势指标" class="trend-picker"
+   :options="['CPU 趋势','内存趋势','模拟速度趋势','实体趋势','玩家趋势'].map((label,i)=>({label,value:i+1}))"/>
+ <NSelect v-model:value="minutes" aria-label="趋势时间范围" class="trend-picker"
+   :options="[5,15,30,60].map(value=>({value,label:'最近 '+value+' 分钟'}))"/>
  <small>每个世界约 6 秒采集一次 · 仅保留本次运行的数据</small>
 </div>
 <p role="alert" v-if="historyError">{{historyError}}</p>

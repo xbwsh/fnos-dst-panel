@@ -8,8 +8,8 @@
 #gameActivity{font-size:14px;margin:10px 0}
 #gameHistory{white-space:pre-wrap;overflow-wrap:anywhere;background:#162d26;color:#dbebdb;max-height:260px;overflow:auto;padding:14px;border-radius:var(--dst-radius-group);font:13px/1.9 monospace}
 .routes{background:#f5f8f5;border-radius:var(--dst-radius-group);padding:14px 16px;margin-top:12px}
-.routes input,.routes select{font:inherit;color:inherit;background:white;border:1px solid #bdcec3;border-radius:var(--dst-radius-control);padding:7px 10px;max-width:100%}
-.routes select{margin-left:10px}.routes p,.routes input{margin-top:8px}
+.routes input{font:inherit;color:inherit;background:white;border:1px solid #bdcec3;border-radius:var(--dst-radius-control);padding:7px 10px;max-width:100%}
+.routes p,.routes input{margin-top:8px}
 .steam h2{margin:0;font-size:22px}
 .badge{border-radius:var(--dst-radius-pill);background:#edf2eb;padding:4px 14px;font-size:14px}
 #activity{margin:12px 0;color:#355748;font-size:14px}
@@ -23,7 +23,7 @@ button:disabled{cursor:default}
 .sub{color:#30564d;background:white;border:1px solid #d8e3dc;padding:8px 14px;font-weight:500}
 .sub:hover{background:#e6eee9}.toolbar .ico{width:16px;height:16px}.toolbar button{padding:6px 12px}
 article{box-shadow:0 3px 10px #092d2304}.steam{border:1px solid var(--line)}
-.steam h2{font-size:19px}.steam>.row{margin-bottom:8px}.routes{padding:16px}.routes select{margin-left:8px}
+.steam h2{font-size:19px}.steam>.row{margin-bottom:8px}.routes{padding:16px}
 dialog{max-width:calc(100% - 24px);width:620px;max-height:94dvh;border:none;color:var(--ink);padding:0;box-shadow:0 18px 70px #071c2444}
 dialog::backdrop{background:#0a252599;backdrop-filter:blur(3px)}
 form{padding:24px}form h2{margin:0}form .row{margin-bottom:18px}
@@ -54,7 +54,7 @@ fieldset label{display:grid;gap:6px;min-width:0;color:var(--ink);font-weight:500
 }
 #tokenGuide li+li{margin-top:6px}
 #globalError,#tokenWarning{color:#984017}
-fieldset input:not([type=checkbox]),fieldset select{border-radius:var(--dst-radius-control);border:1px solid #cadaD2;width:100%;padding:9px 10px;font:inherit;color:var(--ink);background:white;min-width:0}
+fieldset input:not([type=checkbox]){border-radius:var(--dst-radius-control);border:1px solid #cadaD2;width:100%;padding:9px 10px;font:inherit;color:var(--ink);background:white;min-width:0}
 :focus-visible{outline:3px solid #69b79e;outline-offset:2px}
 fieldset input[type=checkbox]{accent-color:var(--green);width:16px;height:16px;margin:0}
 fieldset .toggle{display:flex;align-items:center;font-size:13px}
@@ -75,7 +75,7 @@ form small{letter-spacing:0;font-size:12px;font-weight:400}form .actions{justify
 .modFields{flex-basis:100%;min-width:0;background:var(--bg);padding:12px;border-radius:var(--dst-radius-group)}
 .optionGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,210px),1fr));gap:12px;margin:12px 0}
 .optionGrid label{overflow-wrap:anywhere}
-.optionGrid select{min-width:0;width:100%}
+
 #modRows>div{display:flex;flex-wrap:wrap;align-items:center;gap:14px;padding:14px 4px;border-top:1px solid var(--line)}
 #modRows span{flex:1;min-width:0;overflow-wrap:anywhere}
 #modRows label{flex:none}
@@ -84,7 +84,7 @@ form small{letter-spacing:0;font-size:12px;font-weight:400}form .actions{justify
 .worldTools{align-items:center;margin:10px 0}
 .worldTools button{font-size:13px;padding:8px 12px}
 .worldTools input[type=search]{flex:1;min-width:120px}
-.worldTools select{width:auto;font-size:13px}
+
 #editor{display:flex;flex-direction:column;min-height:0;container-type:inline-size}
 #editor:has(:is(#worldPanel,#modPanel):not([hidden])){flex:1}
 #editor form{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;padding:18px}
@@ -103,7 +103,7 @@ form small{letter-spacing:0;font-size:12px;font-weight:400}form .actions{justify
  .roomSection{gap:9px 14px;padding:14px}
  .roomSection .options,.roomSection #portNote{padding-block:9px}
  .roomSection label{row-gap:4px}
- .roomSection input:not([type=checkbox]),.roomSection select{padding-block:7px}
+ .roomSection input:not([type=checkbox]){padding-block:7px}
  .roomSection .jitSetting{gap:5px;padding:10px 12px}
  #roomForm .actions{margin-top:10px;padding-top:10px}
 }
@@ -137,8 +137,8 @@ form small{letter-spacing:0;font-size:12px;font-weight:400}form .actions{justify
 .worldStep{display:grid;justify-self:center;max-width:240px;grid-template-columns:28px minmax(0,1fr) 28px;align-items:stretch;background:#fffcf7;border:1px solid #52391929;border-radius:var(--dst-radius-control);width:100%;overflow:hidden}
 .worldStep button{background:transparent;padding:0;color:#694923;line-height:32px;font-size:23px;border-radius:var(--dst-radius-flat)}
 .worldStep button:hover:not(:disabled){background:#eddabb}
-#worldGrid select{min-width:0;text-overflow:ellipsis;border-radius:var(--dst-radius-flat);appearance:none;border:none;padding:0;text-align:center;text-align-last:center;background:transparent;font-size:12px;cursor:pointer;font-weight:600;color:inherit}
-#worldGrid select:focus-visible,.worldStep button:focus-visible{outline:2px solid var(--green);outline-offset:-2px}
+
+.worldStep button:focus-visible{outline:2px solid var(--green);outline-offset:-2px}
 #worldGrid .wide{padding:8px;text-align:center}
 #worldCount{margin-left:auto;color:var(--green)}
 #worldPanel small{display:block;line-height:1.6}
@@ -152,8 +152,8 @@ form small{letter-spacing:0;font-size:12px;font-weight:400}form .actions{justify
  #presetTools button{width:auto;padding:5px 7px;font-size:12px}
  #worldGrid{grid-column:1;grid-row:3}
  #worldFilters .worldTools{margin:0;width:100%}
- #worldFilters input[type=search],#worldFilters select{padding:5px}
- .worldTabs button{font-size:12px}.worldTools button{padding:6px 8px}.worldTools select{max-width:44%}
+ #worldFilters input[type=search]{padding:5px}
+ .worldTabs button{font-size:12px}.worldTools button{padding:6px 8px}
  .worldCard strong{font-size:13px}.worldStep{grid-template-columns:32px minmax(0,1fr) 32px}
 }
 @media(max-width:520px){.worldTabs{margin:8px 0}#roomForm .actions{margin-top:6px;padding-top:8px}.worldCard{padding:5px}}
@@ -164,7 +164,7 @@ form small{letter-spacing:0;font-size:12px;font-weight:400}form .actions{justify
 #editor,.steam,dialog{border:1px solid var(--line);border-radius:var(--dst-radius-surface);background:var(--card);color:var(--fg)}
 #note{color:var(--warn)}
 small,p,article p,label{color:var(--sub)}
-:host(.night) :is(input,select,.sub,.badge,.routes,.worldCard,.roomSection,.jitSetting,.worldTabs,#tokenGuide,.presetSide,.worldTools,.entry,.line,.switchRow,.toggle){color:var(--fg);background:var(--bg);border-color:var(--line)}
+:host(.night) :is(input,.sub,.badge,.routes,.worldCard,.roomSection,.jitSetting,.worldTabs,#tokenGuide,.presetSide,.worldTools,.entry,.line,.switchRow,.toggle){color:var(--fg);background:var(--bg);border-color:var(--line)}
 :host(.night) :is(small,strong,label,p,h3,summary,#tokenGuide a,.worldCard strong,.worldCard span){color:var(--fg)}
 :host(.night) .worldTabs button{color:var(--fg)}
 :host(.night) .worldTabs .current{background:#25544c}
@@ -234,7 +234,7 @@ small,p,article p,label{color:var(--sub)}
  .releasePair,.componentRow .actions{grid-column:1/-1;max-width:none;justify-content:flex-start}
  .componentRow button{flex:1}
  #toolsPage .routes{padding:12px}
- #toolsPage .routes select{display:block;width:100%;margin:6px 0}
+
 }
 
 :is(#jitPanel,#starPanel) .jitCredit{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;margin-inline-start:auto}
@@ -255,4 +255,12 @@ small,p,article p,label{color:var(--sub)}
 #passEye:hover{color:var(--accent);background:color-mix(in srgb,currentColor 8%,transparent)}
 #roomPass[type=text]+button .slash{display:none}
 
-.jitSetting #runtimeEngine{width:auto;max-width:75%;padding:6px 10px;border-radius:var(--dst-radius-control)}
+
+
+/* Only the slotted Naive UI picker is interactive. */
+slot[name^="picker-"]{display:contents}
+::slotted(.form-picker){width:100%;min-width:0}
+.routes ::slotted(.form-picker){display:inline-block;width:min(100%,224px);vertical-align:middle;margin-left:8px}
+.jitSetting ::slotted(.form-picker){width:min(70%,210px)}
+.worldTools ::slotted(.form-picker){width:min(44%,156px)}
+@media(max-width:680px){.routes ::slotted(.form-picker){display:block;width:100%;margin:6px 0}}
