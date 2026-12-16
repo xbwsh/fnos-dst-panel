@@ -50,6 +50,13 @@ case "${1:-}" in
         if [ "$1" = stop ]; then
             : > .stopping
             trap 'rm -f -- .stopping' EXIT
+            # Retain both exclusive locks until both services have exited.
+            # A timeout aborts the stop; the EXIT trap resumes all schedulers.
+            exec 7>> "$TRIM_PKGVAR/archive.lock"
+            if ! flock -w 45 7; then
+                report "存档任务尚未完成，已取消停用。请等待备份、导入或恢复结束后再试"
+                exit 1
+            fi
             exec 8>> "$TRIM_PKGVAR/steam.lock"
             if ! flock -w 45 8; then
                 report "房间或下载任务尚未退出，请在面板检查日志后重试"

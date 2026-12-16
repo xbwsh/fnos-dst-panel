@@ -65,7 +65,12 @@ fn archive_upload(mut s: &UnixStream, headers: &str, initial: &[u8]) -> io::Resu
     if header(headers, "Transfer-Encoding").is_some() {
         return Err(invalid());
     }
-    let dir = dst_protocol::data().join("archive-inbox");
+    let root = dst_protocol::data();
+    let _guard = dst_protocol::archive_guard(&root)?;
+    if dst_protocol::stopping() {
+        return Err(invalid());
+    }
+    let dir = root.join("archive-inbox");
     fs::create_dir_all(&dir)?;
     if dir.is_symlink() {
         return Err(invalid());
@@ -110,7 +115,7 @@ fn archive_upload(mut s: &UnixStream, headers: &str, initial: &[u8]) -> io::Resu
         let mut buf = [0; 65536];
         let start = Instant::now();
         while left > 0 {
-            if start.elapsed().as_secs() > 600 || dst_protocol::stopping() {
+            if start.elapsed().as_secs() > 600 {
                 return Err(invalid());
             }
             let n = s.read(&mut buf[..left.min(65536)])?;

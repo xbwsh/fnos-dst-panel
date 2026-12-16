@@ -45,8 +45,11 @@ pub(super) fn due(v: &J) -> bool {
     matches!(v["hours"].as_u64(), Some(1 | 3 | 6 | 12 | 24))
         && v["next"].as_u64().is_some_and(|t| t <= now())
 }
-pub(super) fn tick(root: &Path) {
+pub(super) fn tick(root: &Path, blocked: &Blocked) {
     for id in 1..=LIMIT {
+        if blocked.contains_key(&id) {
+            continue;
+        }
         let r = room(root, id);
         let base = r.join("backups");
         if !busy(id) && base.is_dir() && due(&load(&base)) {

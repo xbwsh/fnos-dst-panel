@@ -747,7 +747,7 @@ pub fn schedule(root: PathBuf) {
             loop {
                 thread::sleep(Duration::from_secs(30));
                 if dst_protocol::stopping() {
-                    break;
+                    continue;
                 }
                 let generation = GENERATION.load(Ordering::SeqCst);
                 let Ok(cfg) = Settings::load(&root) else {

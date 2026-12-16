@@ -41,7 +41,7 @@ fn main() -> io::Result<()> {
     std::thread::spawn(|| loop {
         std::thread::sleep(Duration::from_secs(60));
         if dst_protocol::stopping() {
-            break;
+            continue;
         }
         let _ = dst_protocol::request(b"rooms-save\narchive-tick");
     });
@@ -57,21 +57,32 @@ fn main() -> io::Result<()> {
         if s.read_exact(&mut req).is_err() {
             continue;
         }
-        if &req == b"queue-pump\n" {
-            steam::workshop::queue::pump(&data());
-            let _ = s.write_all(br#"{"protocol":1,"ok":true}"#);
-        } else if &req == b"rooms-list\n" {
-            let _ = s.write_all(rooms::request(&data(), None).as_bytes());
-        } else if &req == b"rooms-save\n" {
+        if matches!(&req, b"rooms-save\n" | b"rooms-list\n" | b"queue-pump\n") {
             let mut body = String::new();
-            if (&mut s)
-                .take((dst_protocol::ROOM_LIMIT + 1) as u64)
-                .read_to_string(&mut body)
-                .is_ok()
-                && body.len() <= dst_protocol::ROOM_LIMIT
+            if &req == b"rooms-save\n"
+                && ((&mut s)
+                    .take((dst_protocol::ROOM_LIMIT + 1) as u64)
+                    .read_to_string(&mut body)
+                    .is_err()
+                    || body.len() > dst_protocol::ROOM_LIMIT)
             {
-                let _ = s.write_all(rooms::request(&data(), Some(&body)).as_bytes());
+                continue;
             }
+            // Even listing rooms can run recovery. Workers keep an additional
+            // shared guard through cleanup when they outlive this request.
+            let root = data();
+            let response = match dst_protocol::archive_guard(&root) {
+                Ok(_guard) if !dst_protocol::stopping() => {
+                    if &req == b"queue-pump\n" {
+                        steam::workshop::queue::pump(&root);
+                        r#"{"protocol":1,"ok":true}"#.into()
+                    } else {
+                        rooms::request(&root, (&req == b"rooms-save\n").then_some(body.as_str()))
+                    }
+                }
+                _ => r#"{"protocol":1,"error":"应用正在停用或无法取得存档锁，请稍后重试"}"#.into(),
+            };
+            let _ = s.write_all(response.as_bytes());
         } else if &req == b"snapshot/1\n" {
             if cache.is_empty() || last.elapsed() >= Duration::from_secs(5) {
                 cache = dst_dst::inspect(&data());

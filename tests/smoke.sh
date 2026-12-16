@@ -50,6 +50,37 @@ if [ -x /old-daemon ]; then
     mv "$TRIM_PKGVAR/.steam-stage" "$TRIM_PKGVAR/interrupted-stage"
     mv "$TRIM_PKGVAR/steam-cache" "$TRIM_PKGVAR/interrupted-cache"
 fi
+if [ -x /old-daemon ]; then
+    # The dispatcher and each ongoing archive worker hold this shared lock.
+    # An app stop must keep both services alive until the worker releases it.
+    exec 6>> "$TRIM_PKGVAR/archive.lock"
+    flock -s 6
+    "$main" stop 6>&- &
+    waiting=$!
+    for i in {1..40}; do [ -e "$TRIM_APPDEST/.stopping" ] && break; sleep .1; done
+    test -e "$TRIM_APPDEST/.stopping"
+    sleep 1
+    "$main" status
+    kill -0 "$waiting"
+    flock -u 6
+    wait "$waiting"
+    "$main" start 6>&-
+    "$main" status
+    echo ARCHIVE_DRAIN_OK
+
+    # Exercise the real timeout. Leave the same daemon running afterwards:
+    # the following gateway tests must still advance the background queue.
+    flock -s 6
+    old=$(cat "$TRIM_APPDEST/dst-daemon.pid")
+    if TRIM_TEMP_LOGFILE="$TRIM_PKGVAR/stop-test.log" "$main" stop 6>&-; then exit 1; fi
+    flock -u 6
+    exec 6>&-
+    grep -q '存档任务尚未完成' "$TRIM_PKGVAR/stop-test.log"
+    test ! -e "$TRIM_APPDEST/.stopping"
+    test "$old" = "$(cat "$TRIM_APPDEST/dst-daemon.pid")"
+    "$main" status
+    echo ABORTED_STOP_OK
+fi
 /gateway-test
 "$main" stop
 if [ -f "$TRIM_PKGVAR/worlds/room-002/Master/pid" ]; then

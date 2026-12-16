@@ -453,13 +453,88 @@ fn isolated_mod_tree_and_early_failure() {
     restore_mods(&star).unwrap();
     fs::remove_dir_all(base).unwrap()
 }
-fn prepare(root: &Path, id: u16) -> Result<Plan> {
+#[test]
+fn unreadable_room_still_accepts_revision_checked_stop() {
+    let base = std::env::temp_dir().join(generation().unwrap());
+    let root = base.join("rooms");
+    let cfg = room(&root, LIMIT).join("config");
+    private_dir(&cfg).unwrap();
+    let rev = generation().unwrap();
+    write(cfg.join(".revision"), &rev).unwrap();
+    let worker = session(LIMIT);
+    worker.lock().unwrap().phase = "running";
+    let list = || json::parse(&handle(&root, None).unwrap()).unwrap();
+    let issue = list()["roomIssues"][0].clone();
+    assert_eq!(issue["id"], LIMIT);
+    assert_eq!(issue["rev"], rev.as_str());
+    assert_eq!(issue["active"], true);
+    assert!(handle(&root, Some(&format!("runtime\n{LIMIT}\nstale\nstop"))).is_err());
+    handle(&root, Some(&format!("runtime\n{LIMIT}\n{rev}\nstop"))).unwrap();
+    assert_eq!(worker.lock().unwrap().command, "stop");
+    fs::write(cfg.join(".revision"), "broken-private-data").unwrap();
+    let issue = list()["roomIssues"][0].clone();
+    assert_eq!(issue["phase"], "stopping");
+    assert!(issue["rev"].is_null());
+    forget(LIMIT);
+    fs::remove_dir_all(base).unwrap();
+}
+#[test]
+fn launch_rechecks_dependencies_on_each_enabled_shard() {
+    let base = std::env::temp_dir().join(generation().unwrap());
+    let root = base.join("rooms");
+    let bin = base.join("installs/vanilla/bin64");
+    private_dir(&bin).unwrap();
+    write(
+        bin.join("dontstarve_dedicated_server_nullrenderer_x64"),
+        "fixture",
+    )
+    .unwrap();
+    for id in ["701", "702", "703"] {
+        let item = base.join("workshop").join(id).join("steamapps/workshop");
+        let path = item.join("content/322330").join(id);
+        private_dir(&path).unwrap();
+        write(path.join("modinfo.lua"), "name='Demo'").unwrap();
+        write(
+            item.join("appworkshop_322330.acf"),
+            &format!("WorkshopItemsInstalled {{ {id} {{ manifest 1 }} }}"),
+        )
+        .unwrap();
+    }
+    let new = "0\n\nTest\n\nsurvival\n6\nfalse\ntrue\ntrue\nkeep\n\nset\ntoken";
+    handle(&root, Some(&format!("modset\n701,702,703\n701\n{new}"))).unwrap();
+    let dir = room(&root, 1);
+    let rev = read(dir.join("config/.revision")).unwrap();
+    let edit = new.replacen("0\n\n", &format!("1\n{rev}\n"), 1);
+    write(base.join("workshop/701/requires"), "702").unwrap();
+    write(base.join("workshop/702/requires"), "703").unwrap();
+    let error = prepare(&root, 1).err().unwrap();
+    assert!(error.contains("洞穴") && error.contains("702"));
+    assert_eq!(handle(&root, Some(&edit)).unwrap_err(), error);
+    assert!(!dir.join(".ugc").exists());
+    let disabled = edit.replace("true\ntrue\nkeep", "true\nfalse\nkeep");
+    handle(&root, Some(&disabled)).unwrap();
+    prepare(&root, 1).unwrap();
+    assert!(!dir.join(".ugc/Caves").exists());
+    let edit = edit.replace(&rev, &read(dir.join("config/.revision")).unwrap());
+    assert_eq!(handle(&root, Some(&edit)).unwrap_err(), error);
+    fs::remove_file(base.join("workshop/702/requires")).unwrap();
+    handle(
+        &root,
+        Some(&format!("modset\n701,702\n701,702,703\n{edit}")),
+    )
+    .unwrap();
+    write(base.join("workshop/702/requires"), "703").unwrap();
+    let error = prepare(&root, 1).err().unwrap();
+    assert!(error.contains("地面") && error.contains("703"));
+    fs::remove_dir_all(base).unwrap();
+}
+fn prepare(root: &Path, id: u16) -> ActionResult<Plan> {
     let base = root.parent().ok_or(IO)?;
     let bin = base.join("installs/vanilla/bin64");
     let exe = bin.join("dontstarve_dedicated_server_nullrenderer_x64");
     if !exe.is_file() || exe.is_symlink() || bin.is_symlink() || bin.parent().unwrap().is_symlink()
     {
-        return Err("请先安装或校验饥荒专服");
+        return Err("请先安装或校验饥荒专服".into());
     }
     let cfg = room(root, id).join("config");
     let ini = read(cfg.join("cluster.ini"))?;
@@ -470,11 +545,25 @@ fn prepare(root: &Path, id: u16) -> Result<Plan> {
         cfg.join("cluster_token.txt")
     };
     if !token.is_file() {
-        return Err("请先配置服务器令牌");
+        return Err("请先配置服务器令牌".into());
     }
     let token = read(token)?;
     if token.trim().is_empty() {
-        return Err("服务器令牌为空");
+        return Err("服务器令牌为空".into());
+    }
+    // Validate both enabled worlds before changing either world or its UGC.
+    let mut shards = Vec::new();
+    let jit = cfg.join(".jit").is_file();
+    for name in ["Master", "Caves"] {
+        if name == "Caves" && !caves {
+            continue;
+        }
+        let ids = mods::list(&cfg, name)?;
+        if !ids.is_empty() {
+            mods::check(&cfg, name, &ids)?;
+            mods::validate(base, name, &ids, jit)?;
+        }
+        shards.push((name, ids));
     }
     let worlds = base.join("worlds");
     let dir = room(&worlds, id);
@@ -486,16 +575,9 @@ fn prepare(root: &Path, id: u16) -> Result<Plan> {
     let ugc = room(root, id).join(".ugc");
     private_dir(&ugc)?;
     let mut ports = vec![10887 + id];
-    for name in ["Master", "Caves"] {
-        if name == "Caves" && !caves {
-            continue;
-        }
+    for (name, ids) in shards {
         let shard = dir.join(name);
         private_dir(&shard)?;
-        let ids = mods::list(&cfg, name)?;
-        if !ids.is_empty() {
-            mods::check(&cfg, name, &ids)?
-        }
         crate::steam::workshop::stage(base, &ugc.join(name), &ids)?;
         mod_link(&cfg, &dir, &runtime_dir(base, id), name, false)?;
         for file in ["server.ini", "worldgenoverride.lua"] {
@@ -632,13 +714,182 @@ fn bounded_retries() {
     assert_eq!(delay(2), Some(Duration::from_secs(45)));
     assert_eq!(delay(3), None);
 }
+// Each nonblocking console has its own delivery state. Never replay a command
+// already accepted by one shard just because another shard's pipe is full.
+#[derive(Default)]
+enum ShutdownRequest {
+    #[default]
+    New,
+    Pending(usize),
+    Sent,
+    Failed,
+}
+impl ShutdownRequest {
+    fn send(&mut self, s: &Session, name: &str, input: Option<&mut impl Write>) {
+        const COMMAND: &[u8] = b"c_shutdown(true)\n";
+        let offset = match *self {
+            Self::New => 0,
+            Self::Pending(n) => n,
+            Self::Sent | Self::Failed => return,
+        };
+        let result = match input {
+            Some(w) => w.write(&COMMAND[offset..]),
+            None => Err(io::ErrorKind::BrokenPipe.into()),
+        };
+        let next = match result {
+            Ok(n) if offset + n == COMMAND.len() => {
+                log(s, format!("{name} 保存退出指令已写入控制台，等待分片退出"));
+                *self = Self::Sent;
+                return;
+            }
+            Ok(n) if n > 0 => offset + n,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                offset
+            }
+            _ => {
+                let error = result
+                    .err()
+                    .unwrap_or_else(|| io::ErrorKind::WriteZero.into());
+                log(
+                    s,
+                    format!("{name} 保存退出指令未送达，请检查控制台（{error}）"),
+                );
+                *self = Self::Failed;
+                return;
+            }
+        };
+        if matches!(self, Self::New) {
+            log(
+                s,
+                format!("{name} 控制台忙，保存退出指令尚未送达，正在重试"),
+            );
+        }
+        *self = Self::Pending(next);
+    }
+}
+
+#[derive(Default)]
+struct Shutdown {
+    since: Option<Instant>,
+    requests: BTreeMap<&'static str, ShutdownRequest>,
+}
+impl Shutdown {
+    fn tick(
+        &mut self,
+        s: &Session,
+        children: &mut [(&'static str, Child)],
+        restart: bool,
+        now: Instant,
+    ) {
+        let mut state = s.lock().unwrap();
+        if state.command == "force" {
+            drop(state);
+            for (_, child) in children {
+                let _ = child.kill();
+            }
+            return;
+        }
+        let first = self.since.is_none();
+        let since = *self.since.get_or_insert(now);
+        if first {
+            state.phase = if restart && state.command == "restart" {
+                "restarting"
+            } else {
+                "stopping"
+            };
+        }
+        let timeout =
+            now.duration_since(since) >= Duration::from_secs(30) && state.phase != "timeout";
+        if timeout {
+            state.phase = "timeout";
+        }
+        drop(state);
+        // Timeout offers force-stop but must not disable graceful delivery.
+        for (name, child) in children {
+            self.requests
+                .entry(*name)
+                .or_default()
+                .send(s, name, child.stdin.as_mut());
+        }
+        if timeout {
+            log(s, "等待退出超过 30 秒，可继续等待或手动强制停止".into());
+        }
+    }
+}
+
+#[test]
+fn shutdown_retry_is_per_shard() {
+    struct Busy;
+    impl Write for Busy {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let s = Session::default();
+    let mut master = ShutdownRequest::default();
+    let mut caves = ShutdownRequest::default();
+    let mut sent = Vec::new();
+    for _ in 0..3 {
+        master.send(&s, "Master", Some(&mut sent));
+        caves.send(&s, "Caves", Some(&mut Busy));
+    }
+    assert_eq!(sent, b"c_shutdown(true)\n");
+    assert_eq!(s.lock().unwrap().lines.len(), 2);
+    let mut prefix = [0; 3];
+    caves.send(&s, "Caves", Some(&mut &mut prefix[..]));
+    let mut resumed = prefix.to_vec();
+    caves.send(&s, "Caves", Some(&mut resumed));
+    caves.send(&s, "Caves", Some(&mut resumed));
+    assert_eq!(sent, resumed);
+    assert_eq!(s.lock().unwrap().lines.len(), 3);
+    let mut broken = ShutdownRequest::default();
+    broken.send(&s, "Master", None::<&mut Vec<u8>>);
+    broken.send(&s, "Master", Some(&mut sent));
+    assert!(matches!(broken, ShutdownRequest::Failed));
+    assert_eq!(sent, resumed);
+    assert!(s.lock().unwrap().lines.back().unwrap().contains("未送达"));
+}
+
+#[test]
+fn shutdown_timeout_allows_force() {
+    let s = Session::default();
+    let mut shutdown = Shutdown::default();
+    let now = Instant::now();
+    let child = Command::new("/bin/sh")
+        .args(["-c", "exec sleep 20"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut children = [("Master", child)];
+    s.lock().unwrap().command = "restart";
+    shutdown.tick(&s, &mut children, true, now);
+    assert_eq!(s.lock().unwrap().phase, "restarting");
+    for t in [30, 31] {
+        shutdown.tick(&s, &mut children, true, now + Duration::from_secs(t));
+    }
+    assert_eq!(s.lock().unwrap().phase, "timeout");
+    assert_eq!(s.lock().unwrap().lines.len(), 2);
+    assert!(children[0].1.try_wait().unwrap().is_none());
+    s.lock().unwrap().command = "force";
+    shutdown.tick(&s, &mut children, false, now + Duration::from_secs(32));
+    assert!(!children[0].1.wait().unwrap().success());
+}
+
 fn run(plan: &Plan, s: &Session, stopping: fn() -> bool) -> bool {
     let started = Instant::now();
     s.lock().unwrap().monitor = monitor::Monitor::new(plan.caves);
     let world_dir = room(&plan.root.join("worlds"), plan.id);
     let mut children = Vec::new();
     let mut failure = None;
-    let mut closing = None;
+    let mut closing = Shutdown::default();
     for name in ["Master", "Caves"] {
         if name == "Caves" && !plan.caves {
             break;
@@ -670,7 +921,7 @@ fn run(plan: &Plan, s: &Session, stopping: fn() -> bool) -> bool {
         children.retain_mut(|(name, child)| match child.try_wait() {
             Ok(Some(code)) => {
                 log(s, format!("{name} 已退出，{code}"));
-                if closing.is_none() || !code.success() {
+                if closing.since.is_none() || !code.success() {
                     failure.get_or_insert_with(|| {
                         let shard = if *name == "Master" {
                             "地面"
@@ -756,43 +1007,26 @@ fn run(plan: &Plan, s: &Session, stopping: fn() -> bool) -> bool {
             state.command = "";
             return restart;
         }
-        if !failed && command.is_empty() && closing.is_none() {
+        if !failed && command.is_empty() && closing.since.is_none() {
             let notice = s.lock().unwrap().monitor.tick(&mut children, &world_dir);
             if let Some(msg) = notice {
                 log(s, msg)
             }
-        }
-        if command == "force" {
-            for (_, child) in &mut children {
-                let _ = child.kill();
-            }
-        } else if closing.is_none() && (failed || !command.is_empty()) {
-            for (_, child) in &mut children {
-                if let Some(stdin) = child.stdin.as_mut() {
-                    let _ = stdin.write_all(b"c_shutdown(true)\n");
-                }
-            }
-            log(s, "已请求保存退出，等待所有分片结束".into());
-            closing = Some(Instant::now());
-            let mut state = s.lock().unwrap();
-            state.phase = if state.command == "restart" && !failed && !stopping() {
-                "restarting"
-            } else {
-                "stopping"
-            };
-        } else if closing.is_some_and(|t| t.elapsed() > Duration::from_secs(30))
-            && status(plan.id) != "timeout"
-        {
-            log(s, "等待退出超过 30 秒，可继续等待或手动强制停止".into());
-            s.lock().unwrap().phase = "timeout";
+        } else {
+            closing.tick(
+                s,
+                &mut children,
+                !failed && command == "restart",
+                Instant::now(),
+            );
         }
         thread::sleep(Duration::from_millis(150))
     }
 }
-pub(super) fn action(root: &Path, input: &str) -> Result<Option<String>> {
+pub(super) fn action(root: &Path, input: &str) -> ActionResult<Option<String>> {
     let fields: Vec<_> = input.split('\n').collect();
     let ["runtime", id, rev, op] = fields.as_slice() else {
-        return Err("房间操作无效");
+        return Err("房间操作无效".into());
     };
     let id = id
         .parse::<u16>()
@@ -800,11 +1034,11 @@ pub(super) fn action(root: &Path, input: &str) -> Result<Option<String>> {
         .filter(|id| (1..=LIMIT).contains(id))
         .ok_or("房间编号无效")?;
     if super::archive::busy(id) && matches!(*op, "start" | "restart") {
-        return Err("存档任务尚未完成");
+        return Err("存档任务尚未完成".into());
     }
     let config = room(root, id).join("config");
     if config.is_symlink() || read(config.join(".revision"))? != *rev {
-        return Err("配置已变化，请刷新");
+        return Err("配置已变化，请刷新".into());
     }
     let s = session(id);
     if *op == "logs" {
@@ -837,7 +1071,7 @@ pub(super) fn action(root: &Path, input: &str) -> Result<Option<String>> {
     }
     if *op == "lua-test" {
         if state.reported() != "running" || stopping() {
-            return Err("请在房间就绪后再测试");
+            return Err("请在房间就绪后再测试".into());
         }
         state.monitor.test_lua()?;
         return Ok(None);
@@ -847,7 +1081,7 @@ pub(super) fn action(root: &Path, input: &str) -> Result<Option<String>> {
     }
     if let Some(id) = op.strip_prefix("kick:") {
         if state.phase != "running" || stopping() {
-            return Err("房间未运行");
+            return Err("房间未运行".into());
         }
         state.monitor.queue(id)?;
         return Ok(None);
@@ -864,7 +1098,7 @@ pub(super) fn action(root: &Path, input: &str) -> Result<Option<String>> {
             lock.try_lock_shared()
                 .map_err(|_| "安装或更新正在进行，请稍后再试")?;
             if stopping() {
-                return Err("应用正在停用");
+                return Err("应用正在停用".into());
             }
             let mut plan = prepare(root, id)?;
             let root = root.to_owned();
@@ -939,7 +1173,7 @@ pub(super) fn action(root: &Path, input: &str) -> Result<Option<String>> {
                         match prepare(&root, id) {
                             Ok(p) => plan = p,
                             Err(e) => {
-                                log(&worker, e.into());
+                                log(&worker, e);
                                 worker.lock().unwrap().phase = "failed";
                                 break;
                             }
@@ -949,7 +1183,7 @@ pub(super) fn action(root: &Path, input: &str) -> Result<Option<String>> {
                 .is_err()
             {
                 state.phase = "failed";
-                return Err("无法创建房间管理线程");
+                return Err("无法创建房间管理线程".into());
             }
         }
         "restart" | "stop"
@@ -968,7 +1202,7 @@ pub(super) fn action(root: &Path, input: &str) -> Result<Option<String>> {
             state.command = "force";
             state.phase = "stopping";
         }
-        _ => return Err("房间状态已变化，请刷新后重试"),
+        _ => return Err("房间状态已变化，请刷新后重试".into()),
     }
     Ok(None)
 }

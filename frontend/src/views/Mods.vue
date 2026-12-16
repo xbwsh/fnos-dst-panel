@@ -50,6 +50,7 @@ const job=computed(()=>{
   if(current&&current.stage!=='running'&&queued(current.rootId))return null
   return current
 })
+const queueFault=computed(()=>library.value.queueError)
 const locked=computed(()=>busy.value)
 interface Remote {id:string,name:string,author:string,description:string,image:string,manifest:string,bytes:number,updated:number,legacy:boolean}
 const sort=ref('trend'),term=ref(''),query=ref(''),results=ref<Remote[]>([]),page=ref(0),pages=ref(0)
@@ -302,7 +303,7 @@ const transfer=computed(()=>{
   return {
     job:j,total:current?.bytes||0,name:current?.name||label(j.id),
     busy:busy.value||updating.value&&j.stage!=='running',
-    canRetry:!clientOnly(j.id)&&!j.message.includes('仅供客户端'),
+    canRetry:!queueFault.value&&!clientOnly(j.id)&&!j.message.includes('仅供客户端'),
     onCancel:(id:string)=>run('cancel',id),
     onRetry:()=>j.update?update([j.rootId]):run(installed(j.rootId)?'repair':'add',j.rootId)
   }
@@ -313,7 +314,7 @@ const awaiting=computed(()=>tasks.value.filter(t=>t.state==='waiting').length)
 const promptIds=new Set<string>()
 let prompting=false
 async function showConfirmation(){
-  if(prompting||gone||document.hidden)return
+  if(prompting||gone||document.hidden||queueFault.value)return
   const item=tasks.value.find(t=>t.state==='waiting'&&promptIds.has(t.id))
   if(!item)return
   prompting=true
@@ -327,6 +328,7 @@ async function showConfirmation(){
 watch(tasks,()=>void showConfirmation())
 async function enqueue(ids:string[],mode:'add'|'repair'|'update'){
   if(!ids.length)return
+  if(queueFault.value)throw Error(queueFault.value)
   if(ids.some(clientOnly))throw Error(clientNotice)
   const jobs=ids.filter(id=>!queued(id))
   if(!jobs.length)throw Error('模组已在任务中心')
@@ -400,12 +402,13 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
     <NTab name="library">模组库 · {{library.items.length}}</NTab>
   </NTabs>
   <div class="task-link">
-    <small>{{tasks.length?'后台任务 '+tasks.length+' 项'+(awaiting?' · '+awaiting+' 项待确认':''):'下载与更新会在后台继续执行'}}</small>
+    <small v-if="queueFault" role="alert" class="notice">{{queueFault}}</small>
+    <small v-else>{{tasks.length?'后台任务 '+tasks.length+' 项'+(awaiting?' · '+awaiting+' 项待确认':''):'下载与更新会在后台继续执行'}}</small>
     <RouterLink to="/tasks">任务中心 →</RouterLink>
   </div>
   <ModDetail v-if="detailId" :key="detailId" :id="detailId" :name="localDetail?.name||remoteDetail?.name||'工坊模组 '+detailId"
     :image="covers[detailId]||remoteDetail?.image" :author="remoteDetail?.author" :description="remoteDetail?.description"
-    :legacy="remoteDetail?.legacy" :locked="locked||updating||clientOnly(detailId)||!!queued(detailId)" :library="library" :query="queryWorkshop"
+    :legacy="remoteDetail?.legacy" :locked="!!queueFault||locked||updating||clientOnly(detailId)||!!queued(detailId)" :library="library" :query="queryWorkshop"
     @close="detailId=''" @locate="locate" @download="download"/>
   <div v-if="(transfer&&!owner)||error||notice||progress" class="feedback">
     <ModTransfer v-if="transfer&&!owner" v-bind="transfer" fallback/>
@@ -429,7 +432,7 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
         :options="[{value:'trend',label:'热门排行'},{value:'mostrecent',label:'最新发布'},{value:'lastupdated',label:'最近更新'}]"
         @update:value="browse()"/>
       <NButton attr-type="submit" type="primary" :disabled="hasKey===false&&!parseId(term)||trending&&!term.trim()" :loading="loading">{{hasKey===false?'查询详情':term.trim()?'搜索':sort==='trend'?'浏览热门':'浏览排行'}}</NButton>
-      <NButton v-if="parseId(term)&&!clientOnly(parseId(term))" :disabled="loading||locked||updating||!!queued(parseId(term))||!library.steam" @click="run('add',term)"><Download :size="16"/> 下载模组</NButton>
+      <NButton v-if="parseId(term)&&!clientOnly(parseId(term))" :disabled="loading||!!queueFault||locked||updating||!!queued(parseId(term))||!library.steam" @click="run('add',term)"><Download :size="16"/> 下载模组</NButton>
     </form>
     <small v-if="trending" role="status">正在加载热门模组…</small>
     <small v-else-if="!loading && summary">{{summary}}</small>
@@ -447,7 +450,7 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
             <p :title="m.description">{{m.description}}</p>
             <div class="flex items-center justify-between gap-2">
               <small>{{size(m.bytes)}} · {{new Date(m.updated*1000).toLocaleDateString()}}</small>
-              <NButton size="small" :loading="queued(m.id)?.state==='checking'" :disabled="locked||updating||!!queued(m.id)||installed(m.id)||m.legacy||!library.steam" @click="run('add',m.id)">{{queued(m.id)?stateText[queued(m.id)!.state]:installed(m.id)?'已下载':m.legacy?'旧版暂不支持':'下载'}}</NButton>
+              <NButton size="small" :loading="queued(m.id)?.state==='checking'" :disabled="!!queueFault||locked||updating||!!queued(m.id)||installed(m.id)||m.legacy||!library.steam" @click="run('add',m.id)">{{queued(m.id)?stateText[queued(m.id)!.state]:installed(m.id)?'已下载':m.legacy?'旧版暂不支持':'下载'}}</NButton>
             </div>
           </template>
         </section>
@@ -472,7 +475,7 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
       <h2>已安装模组</h2>
       <NInput v-if="library.items.length" v-model:value="search" class="filter-mods" placeholder="搜索名称、作者或 ID" clearable/>
       <NButton v-if="library.items.length" :loading="checking" :disabled="locked||updating" @click="scan">检查更新</NButton>
-      <NButton v-if="pending.length" type="primary" :disabled="working" @click="update(pending.map(m=>m.id))">更新全部 · {{pending.length}}</NButton>
+      <NButton v-if="pending.length" type="primary" :disabled="working||!!queueFault" @click="update(pending.map(m=>m.id))">更新全部 · {{pending.length}}</NButton>
     </div>
     <small v-if="libraryNote">{{libraryNote}}</small>
     <div v-if="draft||panel.rooms.length" class="room-context">
@@ -496,8 +499,8 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
         <NSelect v-if="viewRoom" v-model:value="scope" aria-label="操作世界" class="world-scope" :options="worlds" :disabled="working||!editable"/>
         <NButton size="small" :disabled="working||!editable||scope==='C'&&!viewRoom?.caves" @click="changeMods(true)">批量启用</NButton>
         <NButton size="small" :disabled="working||!editable" @click="changeMods(false)">批量停用</NButton>
-        <NButton size="small" :disabled="working||!hasKey||selected.some(m=>!m.ready||clientOnly(m.id))" @click="update(selectedIds,true)">检查前置</NButton>
-        <NButton size="small" :disabled="working||!upgrades.length" @click="update(upgrades)">批量更新 · {{upgrades.length}}</NButton>
+        <NButton size="small" :disabled="working||!!queueFault||!hasKey||selected.some(m=>!m.ready||clientOnly(m.id))" @click="update(selectedIds,true)">检查前置</NButton>
+        <NButton size="small" :disabled="working||!!queueFault||!upgrades.length" @click="update(upgrades)">批量更新 · {{upgrades.length}}</NButton>
         <NButton size="small" type="error" secondary :disabled="working||!removable.length" @click="removeSelected">批量移除 · {{removable.length}}</NButton>
         <NButton size="small" text @click="selectVisible(false)">取消选择</NButton>
         <small v-if="!hasKey">检查前置需要 Steam Web API Key</small>
@@ -532,8 +535,8 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
       </div>
       <small class="mod-status">{{queued(item.id)?stateText[queued(item.id)!.state]:status(item)}}</small>
       <div class="mod-actions">
-        <NButton v-if="item.ready&&!clientOnly(item.id)" class="check-requires" size="small" :loading="queued(item.id)?.state==='checking'" :disabled="locked||checking||updating||!!queued(item.id)" @click="run('repair',item.id)">检查前置</NButton>
-        <NButton v-if="!clientOnly(item.id)" size="small" :disabled="locked||checking||updating||!!queued(item.id)" @click="update([item.id])">{{status(item)==='可更新'?'更新':'重新下载'}}</NButton>
+        <NButton v-if="item.ready&&!clientOnly(item.id)" class="check-requires" size="small" :loading="queued(item.id)?.state==='checking'" :disabled="!!queueFault||locked||checking||updating||!!queued(item.id)" @click="run('repair',item.id)">检查前置</NButton>
+        <NButton v-if="!clientOnly(item.id)" size="small" :disabled="!!queueFault||locked||checking||updating||!!queued(item.id)" @click="update([item.id])">{{status(item)==='可更新'?'更新':'重新下载'}}</NButton>
         <NButton size="small" :disabled="working||item.used||!!queued(item.id)" @click="run('remove',item.id)">移除</NButton>
       </div>
       <ModTransfer v-if="transfer&&owner===item.id" v-bind="transfer"/>

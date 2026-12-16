@@ -20,6 +20,20 @@ pub fn stopping() -> bool {
     runtime().join(".stopping").exists()
 }
 
+// fnOS takes this lock exclusively before terminating either service. It is
+// independent of steam.lock so a backup can run while the game is online.
+pub fn archive_guard(root: &std::path::Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::File::options()
+        .create(true)
+        .read(true)
+        .append(true)
+        .mode(0o600)
+        .open(root.join("archive.lock"))?;
+    file.try_lock_shared()?;
+    Ok(file)
+}
+
 pub fn snapshot() -> io::Result<String> {
     request(b"snapshot/1\n")
 }

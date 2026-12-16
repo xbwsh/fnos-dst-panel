@@ -169,7 +169,7 @@ pub fn schedule(root: PathBuf, engine: &'static Engine) {
         loop {
             std::thread::sleep(Duration::from_secs(60));
             if dst_protocol::stopping() {
-                break;
+                continue;
             }
             if !engine.dir(&root).join(".jit-auto").is_file()
                 || !engine.installed(&root)

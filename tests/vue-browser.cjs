@@ -5,7 +5,7 @@ async function test(browser){
  const page=await browser.newPage({viewport:{width:1180,height:820}})
  page.setDefaultTimeout(3500)
  const errors=[],posts=[]
- let backupTasks=[]
+ let backupTasks=[],roomIssues=[],queueError=""
  let batchFixture=false,batchJob=null,cardJob=null
  const batchItems=[{id:'123',ready:true,name:'测试模组',manifest:'1',requires:['777']},{id:'777',ready:true,manifest:'1',name:'前置库'},{id:'999',ready:true,name:'临时模组',manifest:'1'}]
  let coverRequests=0,roomCache=true
@@ -143,6 +143,8 @@ async function test(browser){
   if(body?.startsWith('catalog\n'))return route.fulfill({json:body.includes('poll')?{rows:[{id:'456',name:'在线测试模组',author:'测试作者',description:'模组介绍与使用说明'.repeat(24),bytes:16777216,updated:1788888888}],pages:2}:{ticket:'1'}})
   if(path==='api/rooms'&&route.request().method()==='POST')posts.push(route.request().postData())
   const data={'api/rooms':{rooms,workshop:batchFixture?{tasks,items:batchItems,steam:true,job:batchJob}:{tasks,items:[{id:'123',ready:true,name:'测试模组',requires:['777']},{id:'777',ready:true,name:'前置库'}],steam:true,job:cardJob},globalRev:'r1',starEngine:{installed:'1.2.2',version:'1.2.2',checkedAt},engine:{installed:'3.4.3',checkedAt,version:'3.4.3',autoUpdate:posts.includes('engine\nauto-on')},nextPort:11001,benchmark:{result:score}},'api/snapshot':{writable:true,available:8100000,cores:4,total:16777216,disk:450000000,load1:0.65,system:'1.2',cpu:'示例处理器',arch:'x86_64'},'api/steam':{updates:{checkedAt,steam:1794537082,game:27075230},version:'1794537082',installed:true,status:'',ld32:true,logs:[],game:{ready:true,task:'',logs:[],build:'26971990',version:'719123'}}}
+  data['api/rooms'].roomIssues=roomIssues
+  data['api/rooms'].workshop.queueError=queueError
   if(path==='api/snapshot' && holdSnapshot)await holdSnapshot
   if(data[path])return route.fulfill({json:data[path]})
   if(path==='icon.png')return route.fulfill({path:'packaging/fnos/ICON.PNG',contentType:'image/png'})
@@ -160,6 +162,17 @@ async function test(browser){
  }
  const click=text=>page.getByText(text,{exact:true}).first().click()
  await page.getByText(room.name).waitFor()
+ roomIssues=[{id:31,message:'世界选项读取失败',active:true,phase:'running',rev:'mock31'}]
+ await page.getByLabel('刷新',{exact:true}).click()
+ const issue=page.locator('.room-issue')
+ await issue.getByText('房间 #31 · 配置异常').waitFor()
+ assert(await issue.getByText('世界选项读取失败').isVisible())
+ assert(await page.getByText(room.name,{exact:true}).first().isVisible())
+ await issue.getByRole('button',{name:'停止房间'}).click()
+ await page.locator('.panel-confirm [data-cancel]').click()
+ roomIssues=[]
+ await page.getByLabel('刷新',{exact:true}).click()
+ await issue.waitFor({state:'detached'})
  const project=page.locator('aside .project-link')
  assert.equal(await project.getAttribute('href'),'https://github.com/xbwsh/fnos-dst-panel')
  for(const [width,height] of [[1920,1080],[3840,2160],[2560,1440],[1536,864],[1366,768],[1180,820]]){
@@ -335,7 +348,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.16.3.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.17.0.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -425,7 +438,7 @@ async function test(browser){
    assert.ok(layout.columns>=min&&layout.width<400)
    if(width===1920){
      await page.locator('.worldCard img').first().evaluate(img=>img.decode())
-     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.16.3.png'})
+     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.17.0.png'})
      await page.locator('#worldSearch').fill('season_start')
      await page.locator('#generation').click()
      await page.locator('#worldSearch').fill('season_start')
@@ -485,7 +498,7 @@ async function test(browser){
    assert.ok(await page.locator('#starPanel').evaluate(el=>el.scrollWidth<=el.clientWidth))
    const card=page.locator('#jitPanel')
    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
-   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.16.3-'+width+'.png'})
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.17.0-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
@@ -620,7 +633,7 @@ async function test(browser){
  await page.locator('.shell:not(.dark)').waitFor()
  await page.waitForTimeout(350)
  await checkFixedHeader()
- if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.16.3.png',fullPage:true})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.17.0.png',fullPage:true})
  for(const n of ['5','15','30','60'])await pick('趋势时间范围','最近 '+n+' 分钟')
  for(const i of ['CPU 趋势','内存趋势','模拟速度趋势','实体趋势','玩家趋势'])await pick('趋势指标',i)
  await page.getByText('玩家峰值 2 人').waitFor()
@@ -845,7 +858,7 @@ async function test(browser){
      await page.setViewportSize({width,height:width===390?1700:1080})
      await settings.screenshot({path:'dist/proxy-'+width+'.png'})
    }
-   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.16.3.png'})
+   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.17.0.png'})
  }
  await page.setViewportSize({width:390,height:820})
  await proxy.fill('other.test')
@@ -882,7 +895,7 @@ async function test(browser){
  }))
  if(process.env.MOD_PREVIEW){
    await page.waitForTimeout(450)
-   await page.screenshot({path:'dist/mods-0.16.3.png'})
+   await page.screenshot({path:'dist/mods-0.17.0.png'})
  }
  await page.locator('.catalog-open').click()
  await profile.getByText('98.0%',{exact:true}).waitFor()
@@ -1057,6 +1070,16 @@ async function test(browser){
  await page.locator('.tasks').getByText('取消任务',{exact:true}).click()
  await page.locator('.tasks .entry').first().waitFor({state:'detached'})
  assert.equal(posts.at(-1),'tasks\ncancel\njob123')
+ tasks=[{key:'job777',id:'777',state:'failed',mode:'update',message:'模拟下载失败',created:1700000000}]
+ queueError='任务记录写入失败，已暂停新下载'
+ await page.getByLabel('刷新',{exact:true}).click()
+ await page.locator('.tasks').getByText(queueError,{exact:true}).waitFor()
+ assert(await page.locator('.tasks').getByRole('button',{name:'重试'}).first().isDisabled())
+ await page.locator('nav a[href$="/mods"]').click()
+ await page.locator('.task-link').getByText(queueError,{exact:true}).waitFor()
+ queueError=''
+ await page.getByLabel('刷新',{exact:true}).click()
+ await page.locator('.task-link [role=alert]').waitFor({state:'detached'})
  assert.deepEqual(errors,[])
  console.log('Vue gateway CSP, navigation, edit, tools, token, mobile OK')
 }

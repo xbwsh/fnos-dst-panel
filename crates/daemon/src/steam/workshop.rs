@@ -279,11 +279,13 @@ pub fn info(root: &Path) -> String {
     drop(slot);
     let tasks = queue::snapshot();
     format!(
-        r#"{{"items":[{entries}],"job":{job},"tasks":{tasks},"steam":{}}}"#,
+        r#"{{"items":[{entries}],"job":{job},"tasks":{tasks},"queueError":{},"steam":{}}}"#,
+        quote(queue::error()),
         installed(&root.join(LIVE))
     )
 }
 pub fn remove(root: &Path, id: &str) -> R<()> {
+    queue::available()?;
     if queue::reserved(id) {
         return Err("请先在任务中心取消该模组的任务");
     }
@@ -342,6 +344,7 @@ fn publish(stage: &Path, target: &Path, update: bool) -> io::Result<()> {
 }
 use super::catalog::dependencies::{self, Item};
 pub fn start(root: &Path, id: &str, update: bool) -> R<()> {
+    queue::available()?;
     if !valid(id) {
         return Err("无效模组编号");
     }
@@ -362,6 +365,7 @@ pub fn start(root: &Path, id: &str, update: bool) -> R<()> {
     )
 }
 pub fn bundle(root: &Path, ticket: &str, update: bool) -> R<()> {
+    queue::available()?;
     start_plan(root, dependencies::take(ticket)?, update)
 }
 fn start_plan(root: &Path, plan: Vec<Item>, update: bool) -> R<()> {

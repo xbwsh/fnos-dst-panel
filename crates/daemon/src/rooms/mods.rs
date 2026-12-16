@@ -140,6 +140,33 @@ pub(super) fn check(cfg: &Path, name: &str, ids: &[String]) -> Result<()> {
     }
     Ok(())
 }
+// The library is shared. An update may change a mod's requirements long
+// after the room was saved. Check every selected node, including transitive
+// dependencies, against this shard's own enabled set before staging it.
+pub(super) fn validate(base: &Path, name: &str, ids: &[String], jit: bool) -> ActionResult<()> {
+    let label = if name == "Master" { "地面" } else { "洞穴" };
+    let mut missing = BTreeSet::new();
+    for id in ids {
+        workshop::ensure_server(base, id)
+            .map_err(|reason| format!("{label}模组 {id} · {reason}"))?;
+        if jit && id == "3014076942" {
+            return Err(CONFLICT.into());
+        }
+        missing.extend(
+            workshop::requirements(base, id)
+                .into_iter()
+                .filter(|dep| !ids.contains(dep)),
+        );
+    }
+    if !missing.is_empty() {
+        let more = if missing.len() > 4 { "等" } else { "" };
+        let listed = missing.into_iter().take(4).collect::<Vec<_>>().join("、");
+        return Err(format!(
+            "{label}缺少前置模组 {listed}{more}，请在房间配置中为{label}补齐并启用"
+        ));
+    }
+    Ok(())
+}
 pub(super) fn save(
     root: &Path,
     current: &Path,
@@ -148,7 +175,7 @@ pub(super) fn save(
     raw: Option<&str>,
     caves: bool,
     jit: bool,
-) -> Result<()> {
+) -> ActionResult<()> {
     let base = root.parent().ok_or(IO)?;
     let opts = match raw {
         Some(s) => decode(s)?,
@@ -162,23 +189,12 @@ pub(super) fn save(
             Some((m, c)) => parse(if name == "Master" { m } else { c })?,
             None => old,
         };
-        for id in &ids {
-            workshop::ensure_server(base, id)?;
-            if workshop::requirements(base, id)
-                .iter()
-                .any(|dep| !ids.contains(dep))
-            {
-                return Err("已选模组缺少前置，请在模组设置中补齐对应世界的前置模组");
-            }
-            if jit && id == "3014076942" && (name == "Master" || caves) {
-                return Err(CONFLICT);
-            }
-        }
         write(pending.join(format!(".mods-{name}")), &ids.join(","))?;
         if name == "Master" || caves {
+            validate(base, name, &ids, jit)?;
             let text = lua(&ids, None, &opts[side(name)]);
             if text.len() > 16384 {
-                return Err(BAD);
+                return Err(BAD.into());
             }
             write(pending.join(name).join("modoverrides.lua"), &text)?
         }

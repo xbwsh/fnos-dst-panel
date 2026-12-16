@@ -9,6 +9,7 @@ import type {ModTask,Workshop} from '../api'
 const panel=usePanel(),controls=inject(controlsKey)!
 const tab=ref('all'),pending=ref(''),error=ref('')
 const workshop=computed<Workshop|undefined>(()=>panel.management?.workshop)
+const fault=computed(()=>workshop.value?.queueError)
 const all=computed(()=>workshop.value?.tasks||[])
 const live=computed(()=>all.value.filter(activeTask))
 const waiting=computed(()=>live.value.filter(t=>t.state==='waiting'))
@@ -48,7 +49,8 @@ async function act(action:'approve'|'cancel'|'retry'|'clear',task?:ModTask){
 <div class="tasks">
   <article class="summary">
     <div><h2><ListChecks :size="21"/>模组任务</h2>
-      <p>{{live.length?'未完成 '+live.length+' 项，其中 '+waiting.length+' 项待确认。':'暂无进行中的模组任务。'}}关闭页面后，NAS 会继续按顺序处理。待确认的任务不阻塞其他模组。</p>
+      <p v-if="fault" role="alert" class="warn">{{fault}}</p>
+      <p v-else>{{live.length?'未完成 '+live.length+' 项，其中 '+waiting.length+' 项待确认。':'暂无进行中的模组任务。'}}关闭页面后，NAS 会继续按顺序处理。待确认的任务不阻塞其他模组。</p>
     </div>
     <RouterLink to="/mods">模组管理 <ArrowRight :size="16"/></RouterLink>
   </article>
@@ -60,8 +62,8 @@ async function act(action:'approve'|'cancel'|'retry'|'clear',task?:ModTask){
   </NTabs>
   <p v-if="error" role="alert" class="warn">{{error}}</p>
   <article>
-    <div class="line"><h2>任务列表</h2><NButton size="small" :disabled="!!pending||!finished.length" @click="act('clear')">清理记录</NButton></div>
-    <div v-if="!display.length" class="empty">此处暂无任务</div>
+    <div class="line"><h2>任务列表</h2><NButton size="small" :disabled="!!pending||!!fault||!finished.length" @click="act('clear')">清理记录</NButton></div>
+    <div v-if="!display.length&&!fault" class="empty">此处暂无任务</div>
     <div v-for="item in display" :key="item.key" class="entry">
       <span class="state" :class="item.state"><LoaderCircle v-if="['checking','running'].includes(item.state)" :size="15"/>{{stateText[item.state]}}</span>
       <div class="details">
@@ -72,9 +74,9 @@ async function act(action:'approve'|'cancel'|'retry'|'clear',task?:ModTask){
         <div v-if="running(item)&&job" class="meter" role="progressbar" aria-label="模组下载进度"><i/></div>
       </div>
       <div class="actions">
-        <NButton v-if="item.state==='waiting'" size="small" type="primary" :disabled="!!pending" @click="act('approve',item)">查看并确认</NButton>
-        <NButton v-if="activeTask(item)" size="small" :disabled="!!pending||(running(item)&&!job?.control?.canCancel)" @click="act('cancel',item)">{{running(item)&&job?.control?.cancelling?'正在取消':'取消任务'}}</NButton>
-        <NButton v-if="item.state==='failed'||item.state==='cancelled'" size="small" :disabled="!!pending||live.some(t=>t.id===item.id)" @click="act('retry',item)">重试</NButton>
+        <NButton v-if="item.state==='waiting'" size="small" type="primary" :disabled="!!pending||!!fault" @click="act('approve',item)">查看并确认</NButton>
+        <NButton v-if="activeTask(item)" size="small" :disabled="!!pending||(!running(item)&&!!fault)||(running(item)&&!job?.control?.canCancel)" @click="act('cancel',item)">{{running(item)&&job?.control?.cancelling?'正在取消':'取消任务'}}</NButton>
+        <NButton v-if="item.state==='failed'||item.state==='cancelled'" size="small" :disabled="!!pending||!!fault||live.some(t=>t.id===item.id)" @click="act('retry',item)">重试</NButton>
       </div>
     </div>
     <small>保留最近 60 条结束记录。清理记录不会移除模组。</small>

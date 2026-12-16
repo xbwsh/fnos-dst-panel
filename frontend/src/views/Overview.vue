@@ -1,29 +1,63 @@
 <script setup lang="ts">
 import DirectConnect from './DirectConnect.vue'
 import RoomActions from './RoomActions.vue'
-import {computed,inject} from 'vue'
+import {computed,inject,ref} from 'vue'
 import {NButton} from 'naive-ui'
 import {controlsKey} from '../management/context'
 const controls=inject(controlsKey)!
 import {House,Users,MemoryStick,LoaderCircle} from '@lucide/vue'
 import {usePanel} from '../stores/panel'
-import {size} from '../api'
+import {size,runtime,type RoomIssue} from '../api'
 const panel=usePanel()
+const issues=computed<RoomIssue[]>(()=>panel.management?.roomIssues??[])
+const stopping=ref<number>()
+const stopError=ref('')
+async function stopIssue(room:RoomIssue){
+  if(!room.rev||stopping.value)return
+  const force=room.phase==='timeout'
+  const action=force?'强制停止':'停止房间'
+  const tip=force?'强制停止可能丢失未保存的进度。':'将请求保存退出，在线玩家会断开。'
+  if(!await controls.requestConfirm(action,'房间 #'+room.id+' · '+tip,action,force?'error':'warning'))return
+  if(!issues.value.some(r=>r.active&&r.id===room.id&&r.rev===room.rev&&r.phase===room.phase)){
+    stopError.value='房间状态已变化，请重新确认'
+    return
+  }
+  stopping.value=room.id
+  stopError.value=''
+  try{await runtime({id:room.id,rev:room.rev},force?'force':'stop');await panel.refresh()}
+  catch(e){stopError.value=(e as Error).message}
+  finally{stopping.value=undefined}
+}
 const running=computed(()=>panel.rooms.filter(r=>r.phase==='running'))
 const online=computed(()=>running.value.some(r=>r.online==null)?'同步中':running.value.reduce((n,r)=>n+(r.online??0),0))
 const phases:Record<string,string>={'':'已关闭',running:'运行中',starting:'开启中',stopping:'关闭中',failed:'异常退出',timeout:'退出超时',backoff:'等待重试',unconfirmed:'等待响应',restarting:'重启中'}
 </script>
 <template>
 <div v-if="panel.device" class="metrics">
-  <article><House/><small>运行房间</small><b>{{ running.length }} / {{panel.rooms.length}}</b></article>
+  <article><House/><small>{{issues.length?'运行房间（仅统计配置正常的房间）':'运行房间'}}</small><b>{{ running.length }} / {{panel.rooms.length}}</b></article>
   <article><Users/><small>在线玩家</small><b>{{online}}</b></article>
   <article><MemoryStick/><small>可用内存</small><b>{{size(panel.device.available)}}</b></article>
 </div>
 <div class="flex items-center justify-between gap-2 my-5"><h2>我的房间</h2><div class="flex gap-2 flex-wrap">
-<NButton @click="controls.manageToken()">全局令牌{{panel.management?.globalRev?' · 已配置':''}}</NButton>
+<NButton :disabled="!!panel.management?.globalError" @click="controls.manageToken()">全局令牌{{panel.management?.globalError?' · 读取失败':panel.management?.globalRev?' · 已配置':''}}</NButton>
 <NButton type="primary" @click="controls.editRoom(null)">新建房间</NButton>
 </div></div>
+<p v-if="panel.management?.globalError" class="notice" role="alert">全局令牌读取失败 · {{panel.management.globalError}}</p>
+<p v-if="stopError" class="notice" role="alert">{{stopError}}</p>
 <div class="rooms">
+  <article v-for="issue in issues" :key="'issue-'+issue.id" class="room-issue">
+    <div class="flex justify-between gap-3 items-center">
+      <h3>房间 #{{issue.id}} · 配置异常</h3>
+      <span v-if="issue.active" class="badge warn">{{phases[issue.phase]??'运行状态未知'}}</span>
+    </div>
+    <p class="notice" role="alert">{{issue.message}}</p>
+    <p>请检查该房间的配置和存储状态，修复后刷新页面。</p>
+    <NButton v-if="issue.active&&issue.rev&&issue.phase!=='stopping'" size="small" :disabled="!!stopping"
+      :type="issue.phase==='timeout'?'error':'default'" @click="stopIssue(issue)">
+      {{issue.phase==='timeout'?'强制停止':'停止房间'}}
+    </NButton>
+    <p v-if="issue.active&&!issue.rev">无法核对房间版本，请先从应用中心安全停服，再检查配置。</p>
+  </article>
   <article v-for="room in panel.rooms" :key="room.id">
     <div class="flex justify-between gap-3 items-center">
       <h3>{{room.name}}</h3>
@@ -51,6 +85,6 @@ const phases:Record<string,string>={'':'已关闭',running:'运行中',starting:
     </div></div>
     <RoomActions :room="room"/>
   </article>
-  <article v-if="!panel.rooms.length">暂无房间，点击「新建房间」配置地面与洞穴。</article>
+  <article v-if="!panel.rooms.length&&!issues.length">暂无房间，点击「新建房间」配置地面与洞穴。</article>
 </div>
 </template>

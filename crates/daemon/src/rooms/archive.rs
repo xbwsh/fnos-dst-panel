@@ -380,11 +380,16 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
     if matches!(*op, "create" | "due") && runtime::active(id) && runtime::status(id) != "running" {
         return Err("请等待房间启停完成");
     }
+    // The dispatcher returns before the archive worker finishes. Keep the
+    // shutdown barrier through rollback, cleanup and final status publication.
+    let guard = dst_protocol::archive_guard(root.parent().ok_or(IO)?)
+        .map_err(|_| "无法取得存档锁，请检查应用状态和磁盘空间")?;
     let operation = op.to_string();
     let key = key.to_string();
     jobs.insert(id, (task, ""));
     if std::thread::Builder::new()
         .spawn(move || {
+            let _guard = guard;
             let result = match operation.as_str() {
                 "create" => create(&base, &world, false),
                 "due" => plan::run(&base, &world),
@@ -427,8 +432,8 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
     }
     Ok(object! {protocol:1,task:task}.dump())
 }
-pub(super) fn tick(root: &Path) {
-    plan::tick(root)
+pub(super) fn tick(root: &Path, blocked: &Blocked) {
+    plan::tick(root, blocked)
 }
 #[test]
 fn archive_round_trip_and_interruption() {
@@ -510,6 +515,12 @@ fn archive_commands() {
         }
         panic!("archive timeout")
     };
+    // Simulate the shutdown script after draining all active workers.
+    let exclusive = fs::File::create(base.join("archive.lock")).unwrap();
+    exclusive.try_lock().unwrap();
+    assert!(action(&root, "31\nrev\ncreate\n").is_err());
+    assert!(!busy(31));
+    drop(exclusive);
     send("create", "");
     let list = || json::parse(&action(&root, "31\nrev\nlist\n").unwrap()).unwrap();
     let data = list();

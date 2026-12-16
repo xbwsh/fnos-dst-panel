@@ -4,7 +4,28 @@ use json::{object, JsonValue as J};
 use std::os::unix::fs::OpenOptionsExt;
 const FILE: &str = "workshop-tasks-v1.json";
 const HISTORY: usize = 60;
-static LIST: Mutex<Vec<J>> = Mutex::new(Vec::new());
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fault {
+    Read,
+    Write,
+}
+impl Fault {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Read => "模组队列文件损坏或无法读取。已暂停派发并保留原文件，请检查权限或恢复 workshop-tasks-v1.json，系统会自动重试。",
+            Self::Write => "模组队列无法写入，已暂停派发。请检查磁盘空间和权限，系统会自动重试。",
+        }
+    }
+}
+#[derive(Default)]
+struct Queue {
+    rows: Vec<J>,
+    fault: Option<Fault>,
+}
+static LIST: Mutex<Queue> = Mutex::new(Queue {
+    rows: Vec::new(),
+    fault: None,
+});
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -56,24 +77,31 @@ fn save(root: &Path, rows: &[J]) -> R<()> {
     out.write_all(json::stringify(rows.to_vec()).as_bytes())
         .and_then(|_| out.sync_all())
         .and_then(|_| fs::rename(temp, root.join(FILE)))
+        .and_then(|_| File::open(root)?.sync_all())
         .map_err(|_| IO)
 }
 fn read_queue(root: &Path) -> R<Vec<J>> {
     let path = root.join(FILE);
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    if path.is_symlink() || path.metadata().map_err(|_| IO)?.len() > 8 * 1024 * 1024 {
-        return Err(IO);
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Ok(m) if m.is_file() && m.len() <= 8 * 1024 * 1024 => {}
+        _ => return Err(IO),
     }
     let data = json::parse(&fs::read_to_string(path).map_err(|_| IO)?).map_err(|_| IO)?;
     if !data.is_array() || data.len() > 256 + HISTORY {
         return Err(IO);
     }
     let mut rows = vec![];
+    let mut keys = std::collections::BTreeSet::new();
     for mut row in data.members().cloned() {
-        if !valid(row["id"].as_str().unwrap_or(""))
+        let key = row["key"].as_str().ok_or(IO)?;
+        if key.is_empty()
+            || key.len() > 64
+            || !keys.insert(key.to_owned())
+            || !valid(row["id"].as_str().unwrap_or(""))
             || !matches!(row["mode"].as_str(), Some("add" | "repair" | "update"))
+            || !(active(&row)
+                || matches!(row["state"].as_str(), Some("done" | "failed" | "cancelled")))
         {
             return Err(IO);
         }
@@ -90,34 +118,87 @@ fn read_queue(root: &Path) -> R<Vec<J>> {
     trim(&mut rows);
     Ok(rows)
 }
-pub fn initialize(root: &Path) {
-    if let Ok(rows) = read_queue(root) {
-        *LIST.lock().unwrap() = rows
+impl Queue {
+    fn load(&mut self, root: &Path) -> R<()> {
+        self.rows = read_queue(root).map_err(|_| {
+            self.fault = Some(Fault::Read);
+            Fault::Read.message()
+        })?;
+        self.fault = None;
+        Ok(())
     }
-    thread::spawn(|| loop {
-        thread::sleep(Duration::from_millis(650));
-        if dst_protocol::stopping() {
-            break;
+    // Failed reads must never trigger a write of an empty replacement queue.
+    // Failed writes leave internal transitions pending in memory. User actions
+    // are staged separately and only accepted after their commit succeeds.
+    fn persist(&mut self, root: &Path, candidate: Option<Vec<J>>) -> R<()> {
+        if self.fault == Some(Fault::Read) {
+            return Err(Fault::Read.message());
         }
-        if LIST
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|r| active(r) && r["state"] != "waiting")
-        {
+        save(root, candidate.as_deref().unwrap_or(&self.rows)).map_err(|_| {
+            self.fault = Some(Fault::Write);
+            Fault::Write.message()
+        })?;
+        if let Some(next) = candidate {
+            self.rows = next;
+        }
+        self.fault = None;
+        Ok(())
+    }
+    fn retry(&mut self, root: &Path) -> R<()> {
+        match self.fault {
+            Some(Fault::Read) => self.load(root),
+            Some(Fault::Write) => self.persist(root, None),
+            None => Ok(()),
+        }
+    }
+    fn needs_pump(&self, paused: bool) -> bool {
+        !paused
+            && (self.fault.is_some()
+                || self
+                    .rows
+                    .iter()
+                    .any(|r| active(r) && r["state"] != "waiting"))
+    }
+}
+pub fn initialize(root: &Path) {
+    // On failure load records the fault and the timer retries the read.
+    let _ = LIST.lock().unwrap().load(root);
+    thread::spawn(|| loop {
+        let fault = LIST.lock().unwrap().fault;
+        thread::sleep(if fault.is_some() {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_millis(650)
+        });
+        // fnOS can abort a stop while the daemon stays alive.
+        if LIST.lock().unwrap().needs_pump(dst_protocol::stopping()) {
             let _ = dst_protocol::request(b"queue-pump\n");
         }
     });
 }
+pub fn error() -> &'static str {
+    LIST.lock().unwrap().fault.map_or("", Fault::message)
+}
+pub fn available() -> R<()> {
+    match LIST.lock().unwrap().fault {
+        Some(fault) => Err(fault.message()),
+        None => Ok(()),
+    }
+}
 pub fn reserved(id: &str) -> bool {
     LIST.lock()
         .unwrap()
+        .rows
         .iter()
         .any(|r| active(r) && (r["id"] == id || r["dependencies"].members().any(|d| d["id"] == id)))
 }
 pub fn inspect(key: &str) -> R<String> {
     let rows = LIST.lock().unwrap();
+    if let Some(fault) = rows.fault {
+        return Err(fault.message());
+    }
     let row = rows
+        .rows
         .iter()
         .find(|v| v["key"] == key && v["state"] == "waiting")
         .ok_or("确认已过期，请刷新任务列表")?;
@@ -126,7 +207,8 @@ pub fn inspect(key: &str) -> R<String> {
 pub fn snapshot() -> String {
     let rows = LIST.lock().unwrap();
     json::stringify(
-        rows.iter()
+        rows.rows
+            .iter()
             .map(|v| {
                 let mut copy = v.clone();
                 copy.remove("ticket");
@@ -153,10 +235,9 @@ fn settle(rows: &mut [J]) -> bool {
 fn parse(body: &str) -> R<J> {
     json::parse(body).map_err(|_| "无法读取工坊前置清单")
 }
-fn advance(root: &Path, v: &mut J) -> R<bool> {
+fn check(root: &Path, v: &mut J) -> R<bool> {
     let id = v["id"].as_str().ok_or(IO)?.to_owned();
     let mode = v["mode"].as_str().ok_or(IO)?.to_owned();
-    let update = mode == "update";
     if v["state"] == "queued" {
         let data = match catalog::request(root, &format!("plan\n{id}")) {
             Err("查询繁忙，请稍后重试") => return Ok(false),
@@ -207,70 +288,104 @@ fn advance(root: &Path, v: &mut J) -> R<bool> {
             status(v, "waiting", "有缺少的前置模组，等待确认");
             return Ok(true);
         }
-        status(v, "ready", "等待下载")
-    }
-    if v["state"] == "ready" {
-        let mut plan = if v["direct"] == true {
-            vec![Item {
-                id: id.clone(),
-                name: String::new(),
-                installed: update,
-                requires: if update {
-                    requirements(root, &id)
-                } else {
-                    vec![]
-                },
-            }]
-        } else {
-            match dependencies::take(v["plan"].as_str().ok_or(IO)?) {
-                Ok(p) => p,
-                Err(_) => {
-                    for k in ["ticket", "plan", "dependencies", "approval"] {
-                        v.remove(k);
-                    }
-                    status(v, "queued", "前置清单已过期，重新检查");
-                    return Ok(true);
-                }
-            }
-        };
-        for dep in plan.iter_mut().filter(|d| d.id != id && !d.installed) {
-            if library(root).join(&dep.id).is_dir() {
-                ensure_server(root, &dep.id)?;
-                dep.installed = true;
-            }
-        }
-        let needs_download = update || plan.iter().any(|p| !p.installed);
-        start_plan(root, plan, update)?;
-        if needs_download {
-            status(v, "running", "正在下载")
-        } else {
-            status(v, "done", "前置检查完成，无缺失文件")
-        }
+        status(v, "ready", "等待下载");
         return Ok(true);
     }
     Ok(false)
 }
-pub fn pump(root: &Path) {
-    let mut rows = LIST.lock().unwrap();
-    let mut changed = settle(&mut rows);
-    if !stopping() && task::info() == "null" && !rows.iter().any(|v| v["state"] == "running") {
-        if let Some(v) = rows
-            .iter_mut()
-            .find(|v| matches!(v["state"].as_str(), Some("queued" | "ready" | "checking")))
-        {
-            match advance(root, v) {
-                Ok(updated) => changed |= updated,
-                Err(e) => {
-                    status(v, "failed", e);
-                    changed = true
+fn launch(root: &Path, v: &mut J) -> R<()> {
+    let id = v["id"].as_str().ok_or(IO)?.to_owned();
+    let update = v["mode"] == "update";
+    let mut plan = if v["direct"] == true {
+        vec![Item {
+            id: id.clone(),
+            name: String::new(),
+            installed: update,
+            requires: if update {
+                requirements(root, &id)
+            } else {
+                vec![]
+            },
+        }]
+    } else {
+        match dependencies::take(v["plan"].as_str().ok_or(IO)?) {
+            Ok(p) => p,
+            Err(_) => {
+                for k in ["ticket", "plan", "dependencies", "approval"] {
+                    v.remove(k);
                 }
+                status(v, "queued", "前置清单已过期，重新检查");
+                return Ok(());
             }
         }
+    };
+    for dep in plan.iter_mut().filter(|d| d.id != id && !d.installed) {
+        if library(root).join(&dep.id).is_dir() {
+            ensure_server(root, &dep.id)?;
+            dep.installed = true;
+        }
     }
-    if changed {
-        trim(&mut rows);
-        let _ = save(root, &rows);
+    let needs_download = update || plan.iter().any(|p| !p.installed);
+    start_plan(root, plan, update)?;
+    if !needs_download {
+        status(v, "done", "前置检查完成，无缺失文件")
     }
+    Ok(())
+}
+impl Queue {
+    fn reconcile(&mut self, root: &Path) -> R<()> {
+        self.retry(root)?;
+        if settle(&mut self.rows) {
+            trim(&mut self.rows);
+            self.persist(root, None)?;
+        }
+        Ok(())
+    }
+    fn dispatch(&mut self, root: &Path, index: usize) -> R<()> {
+        // Record an in-flight intent before consuming a plan or launching
+        // SteamCMD. An interrupted intent requires manual reconciliation.
+        let mut next = self.rows.clone();
+        status(&mut next[index], "running", "正在下载");
+        self.persist(root, Some(next))?;
+        let row = &mut self.rows[index];
+        if let Err(reason) = launch(root, row) {
+            status(row, "failed", reason);
+        }
+        if row["state"] != "running" {
+            trim(&mut self.rows);
+            self.persist(root, None)?;
+        }
+        Ok(())
+    }
+    fn tick(&mut self, root: &Path) -> R<()> {
+        self.reconcile(root)?;
+        if stopping() || task::info() != "null" || self.rows.iter().any(|v| v["state"] == "running")
+        {
+            return Ok(());
+        }
+        let Some(index) = self
+            .rows
+            .iter()
+            .position(|v| matches!(v["state"].as_str(), Some("queued" | "ready" | "checking")))
+        else {
+            return Ok(());
+        };
+        let v = &mut self.rows[index];
+        if v["state"] == "ready" {
+            return self.dispatch(root, index);
+        }
+        match check(root, v) {
+            Ok(false) => return Ok(()),
+            Ok(true) => {}
+            Err(e) => status(v, "failed", e),
+        }
+        trim(&mut self.rows);
+        self.persist(root, None)
+    }
+}
+pub fn pump(root: &Path) {
+    // Errors are exposed by error() until a subsequent tick can recover.
+    let _ = LIST.lock().unwrap().tick(root);
 }
 fn submit(root: &Path, rows: &mut Vec<J>, mode: &str, ids: &str) -> R<()> {
     if !matches!(mode, "add" | "update" | "repair") {
@@ -318,10 +433,36 @@ fn submit(root: &Path, rows: &mut Vec<J>, mode: &str, ids: &str) -> R<()> {
     Ok(())
 }
 pub fn action(root: &Path, body: &str) -> R<()> {
-    let mut rows = LIST.lock().unwrap();
-    settle(&mut rows);
-    let mut next = rows.clone();
+    let mut queue = LIST.lock().unwrap();
     let fields = body.split('\n').collect::<Vec<_>>();
+    // A running download has already been journaled. Do not prevent its
+    // cancellation if a later, unrelated queue edit hit a disk error.
+    if let ["cancel", key] = fields.as_slice() {
+        if let Some(row) = queue
+            .rows
+            .iter()
+            .find(|v| v["key"] == *key && v["state"] == "running")
+        {
+            let job = JOB.lock().unwrap();
+            if !job
+                .as_ref()
+                .is_some_and(|j| j.stage == "running" && row["id"] == j.root_id.as_str())
+            {
+                return Err("下载已结束，请刷新任务列表");
+            }
+            let control = parse(&task::info())?;
+            let id = control["id"]
+                .as_str()
+                .filter(|v| v.starts_with("workshop-"))
+                .ok_or("任务已结束")?;
+            if !task::cancel(id).contains("\"accepted\":true") {
+                return Err("任务正在收尾，无法取消");
+            }
+            return Ok(());
+        }
+    }
+    queue.reconcile(root)?;
+    let mut next = queue.rows.clone();
     match fields.as_slice() {
         ["submit", mode, ids] => submit(root, &mut next, mode, ids)?,
         ["clear"] => next.retain(active),
@@ -330,17 +471,6 @@ pub fn action(root: &Path, body: &str) -> R<()> {
                 .iter_mut()
                 .find(|v| v["key"] == *key && active(v))
                 .ok_or("任务已结束")?;
-            if v["state"] == "running" {
-                let control = parse(&task::info())?;
-                let id = control["id"]
-                    .as_str()
-                    .filter(|v| v.starts_with("workshop-"))
-                    .ok_or("任务已结束")?;
-                if !task::cancel(id).contains("\"accepted\":true") {
-                    return Err("任务正在收尾，无法取消");
-                }
-                return Ok(());
-            }
             status(v, "cancelled", "已从队列取消");
         }
         ["approve", key, token] => {
@@ -366,9 +496,89 @@ pub fn action(root: &Path, body: &str) -> R<()> {
         _ => return Err("未知任务操作"),
     }
     trim(&mut next);
-    save(root, &next)?;
-    *rows = next;
-    Ok(())
+    queue.persist(root, Some(next))
+}
+
+#[test]
+fn queue_storage_recovery() {
+    let root = std::env::temp_dir().join(format!("queue-io-{}-{}", now(), std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let journal = root.join(FILE);
+    let mut queue = Queue::default();
+    for bad in ["[", r#"[{"mode":"add","id":"123","state":"queued"}]"#] {
+        fs::write(&journal, bad).unwrap();
+        assert_eq!(queue.load(&root), Err(Fault::Read.message()));
+        assert!(queue.needs_pump(false));
+        assert!(queue.retry(&root).is_err());
+        assert!(queue.persist(&root, Some(vec![])).is_err());
+        assert_eq!(fs::read_to_string(&journal).unwrap(), bad);
+    }
+    let row = object! {key:"test",id:"123",mode:"add",state:"queued"};
+    save(&root, &[row]).unwrap();
+    queue.retry(&root).unwrap();
+    assert_eq!(queue.fault, None);
+    assert_eq!(queue.rows[0]["state"], "queued");
+    let blocker = root.join(".workshop-tasks.tmp");
+    fs::create_dir(&blocker).unwrap();
+    status(&mut queue.rows[0], "waiting", "确认");
+    assert_eq!(queue.persist(&root, None), Err(Fault::Write.message()));
+    assert!(queue.needs_pump(false)); // Even when no dispatchable item remains.
+    assert_eq!(read_queue(&root).unwrap()[0]["state"], "queued");
+    fs::remove_dir(blocker).unwrap();
+    queue.retry(&root).unwrap();
+    assert!(!queue.needs_pump(false));
+    let saved = parse(&fs::read_to_string(journal).unwrap()).unwrap();
+    assert_eq!(saved[0]["state"], "waiting");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn scheduler_resumes_after_aborted_stop() {
+    // Isolate the daemon globals and its timer from the other tests.
+    if std::env::var_os("DST_TEST_QUEUE_STOP").is_none() {
+        let tmp = std::env::temp_dir().join(format!("queue-stop-{}-{}", now(), std::process::id()));
+        fs::create_dir(&tmp).unwrap();
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "steam::workshop::queue::scheduler_resumes_after_aborted_stop",
+            ])
+            .env("TRIM_APPDEST", &tmp)
+            .env("DST_TEST_QUEUE_STOP", "1")
+            .status()
+            .unwrap();
+        fs::remove_dir_all(tmp).unwrap();
+        assert!(result.success());
+        return;
+    }
+    let root = dst_protocol::runtime();
+    let flag = root.join(".stopping");
+    let listener = std::os::unix::net::UnixListener::bind(dst_protocol::socket()).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    save(
+        &root,
+        &[object! {key:"test",id:"123",mode:"add",state:"queued"}],
+    )
+    .unwrap();
+    fs::write(&flag, "").unwrap();
+    initialize(&root);
+    thread::sleep(Duration::from_millis(1000));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    fs::remove_file(flag).unwrap();
+    for _ in 0..100 {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut data = [0; 11];
+            stream.read_exact(&mut data).unwrap();
+            assert_eq!(&data, b"queue-pump\n");
+            stream.write_all(br#"{"protocol":1,"ok":true}"#).unwrap();
+            return;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    panic!("queue timer did not resume");
 }
 
 #[test]
@@ -410,6 +620,7 @@ echo "Success. Downloaded item $7 to mock"
             pump(&root);
             let rows = LIST.lock().unwrap();
             if rows
+                .rows
                 .iter()
                 .filter(|v| !active(v) || v["state"] == "waiting")
                 .count()
@@ -425,10 +636,10 @@ echo "Success. Downloaded item $7 to mock"
     submit("submit\nadd\n123,666,777,123,999");
     assert_eq!(read_queue(&root).unwrap().len(), 4);
     assert!(action(&root, "submit\nadd\n777").is_err());
-    let key = LIST.lock().unwrap()[3]["key"].to_string();
+    let key = LIST.lock().unwrap().rows[3]["key"].to_string();
     submit(&format!("cancel\n{key}"));
     until(4);
-    let pending = LIST.lock().unwrap().clone();
+    let pending = LIST.lock().unwrap().rows.clone();
     assert!(
         pending[..3].iter().all(|v| v["state"] == "waiting"),
         "{}",
@@ -438,10 +649,34 @@ echo "Success. Downloaded item $7 to mock"
     for row in &pending[..3] {
         submit(&format!("approve\n{}\n{}", row["key"], row["approval"]))
     }
+    let blocker = root.join(".workshop-tasks.tmp");
+    fs::create_dir(&blocker).unwrap();
     pump(&root);
+    assert_eq!(error(), Fault::Write.message());
+    assert!(super::info(&root).contains(Fault::Write.message()));
+    assert_eq!(LIST.lock().unwrap().rows[0]["state"], "ready");
+    assert!(action(&root, "clear").is_err());
+    assert!(!client.join("ids").exists());
+    fs::remove_dir(&blocker).unwrap();
+    pump(&root);
+    assert_eq!(error(), "");
     let recovered = read_queue(&root).unwrap();
     assert_eq!(recovered[0]["state"], "failed");
     assert_eq!(recovered[1]["state"], "queued");
+    fs::create_dir(&blocker).unwrap();
+    for _ in 0..200 {
+        pump(&root);
+        if !error().is_empty() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(error(), Fault::Write.message());
+    assert_eq!(LIST.lock().unwrap().rows[0]["state"], "done");
+    // On restart this intent is reported as interrupted, never auto-replayed.
+    assert_eq!(read_queue(&root).unwrap()[0]["state"], "failed");
+    assert_eq!(fs::read_to_string(client.join("ids")).unwrap(), "123\n");
+    fs::remove_dir(&blocker).unwrap();
     until(4);
     assert_eq!(
         fs::read_to_string(client.join("ids")).unwrap(),
@@ -455,12 +690,12 @@ echo "Success. Downloaded item $7 to mock"
     submit(&format!("retry\n{}", rows[1]["key"]));
     submit("clear");
     assert_eq!(read_queue(&root).unwrap().len(), 1);
-    let key = LIST.lock().unwrap()[0]["key"].to_string();
+    let key = LIST.lock().unwrap().rows[0]["key"].to_string();
     submit(&format!("cancel\n{key}"));
     submit("clear");
     submit("submit\nupdate\n123,777");
     until(2);
-    let rows = LIST.lock().unwrap().clone();
+    let rows = LIST.lock().unwrap().rows.clone();
     for row in &rows {
         submit(&format!("approve\n{}\n{}", row["key"], row["approval"]))
     }

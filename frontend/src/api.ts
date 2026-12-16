@@ -29,7 +29,15 @@ export interface ModTask {
   message:string;created:number;changed:number;approval?:string;direct?:boolean
   dependencies?:{id:string;name:string;installed:boolean}[]
 }
+export interface RoomIssue {
+  id:number
+  message:string
+  active:boolean
+  phase:string
+  rev?:string
+}
 export interface Workshop {
+  queueError?:string
   tasks?:ModTask[]
   steam:boolean
   items:{id:string,manifest?:string,requires?:string[],client?:boolean,ready:boolean,name?:string,author?:string,version?:string,bytes?:number}[]
@@ -107,4 +115,4 @@ export async function readRoomPassword(room:Room):Promise<string>{
   if(typeof password!=='string'||!password||/[\r\n]/.test(password))throw Error('无法读取房间密码，请刷新后重试')
   return password
 }
-export const runtime=(r:Room,op:Operation)=>postRoom(['runtime',r.id,r.rev,op].join('\n'))
+export const runtime=(r:Pick<Room,'id'|'rev'>,op:Operation)=>postRoom(['runtime',r.id,r.rev,op].join('\n'))
