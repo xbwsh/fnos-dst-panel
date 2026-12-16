@@ -2,7 +2,7 @@
 const {chromium}=require('playwright')
 const fs=require('node:fs'),assert=require('node:assert/strict')
 async function test(browser){
- const page=await browser.newPage({viewport:{width:1180,height:820}})
+ const page=await browser.newPage({viewport:{width:390,height:810}})
  page.setDefaultTimeout(3500)
  const errors=[],posts=[]
  let worldPresets=[],presetRev=0
@@ -203,7 +203,47 @@ async function test(browser){
    await menu.waitFor({state:'hidden'})
  }
  const click=text=>page.getByText(text,{exact:true}).first().click()
+ const trigger=page.locator('.drawer-trigger')
+ const drawer=page.locator('dialog.nav-drawer')
+ const nav=page.locator('#panel-nav')
+ async function drawerClosed(){
+   await drawer.waitFor({state:'hidden'})
+   assert.equal(await trigger.getAttribute('aria-expanded'),'false')
+   assert(!await nav.isVisible())
+ }
+ async function openDrawer(){
+   await page.getByRole('button',{name:'打开导航'}).click()
+   await drawer.waitFor()
+   await drawer.evaluate(el=>Promise.allSettled(el.getAnimations({subtree:true}).map(a=>a.finished)))
+   assert(await drawer.evaluate(el=>el.matches(':modal')&&el.contains(document.activeElement)))
+   assert.equal(await trigger.getAttribute('aria-expanded'),'true')
+ }
+ async function choosePage(name){
+   await openDrawer()
+   await nav.getByRole('link',{name,exact:true}).click()
+   await drawerClosed()
+   await page.getByRole('heading',{level:1,name,exact:true}).waitFor()
+ }
+ async function checkNarrowHeader(){
+   await trigger.waitFor()
+   await drawerClosed()
+   assert(await page.locator('header').evaluate(el=>{
+     const title=el.querySelector('h1'),rect=title.getBoundingClientRect()
+     const refresh=el.querySelector('button[aria-label="刷新"]').getBoundingClientRect()
+     return el.getBoundingClientRect().top===0 && el.scrollWidth<=el.clientWidth+1 &&
+       title.scrollWidth<=title.clientWidth+1 && rect.height<=parseFloat(getComputedStyle(title).lineHeight)+1 &&
+       refresh.top<rect.bottom && refresh.bottom>rect.top && document.body.scrollWidth<=innerWidth
+   }),'窄屏标题与刷新按钮应同排，页面不应横向溢出')
+ }
  await page.getByText(room.name).waitFor()
+ // Check a first launch in a phone-sized window before exercising desktop resizes.
+ await checkNarrowHeader()
+ await openDrawer()
+ assert.equal(await drawer.locator('[aria-current="page"]').innerText(),'运行概览')
+ await page.keyboard.press('Escape')
+ await drawerClosed()
+ await page.setViewportSize({width:1180,height:820})
+ await page.locator('.nav-toggle').waitFor()
  roomIssues=[{id:31,message:'世界选项读取失败',active:true,phase:'running',rev:'mock31'}]
  await page.getByLabel('刷新',{exact:true}).click()
  const issue=page.locator('.room-issue')
@@ -261,8 +301,52 @@ async function test(browser){
  await page.getByLabel('收起导航').click()
  assert.equal((await page.locator('aside').boundingBox()).width,80)
  assert.equal(await page.locator('aside').evaluate(el=>el.getAnimations({subtree:true}).length),0)
+ // A compact window should always show full labels, independent of desktop collapse.
+ await page.setViewportSize({width:1024,height:1366})
+ await checkNarrowHeader()
+ await openDrawer()
+ assert.equal(await drawer.locator('nav a').count(),7)
+ assert(await drawer.locator('nav a span').evaluateAll(labels=>labels.every(el=>el.offsetWidth>0&&getComputedStyle(el).opacity==='1')))
+ assert.equal(await drawer.evaluate(el=>el.getAnimations({subtree:true}).length),0)
+ assert(await project.isVisible())
+ await page.setViewportSize({width:1180,height:820})
+ await toggle.waitFor()
+ await drawer.waitFor({state:'hidden'})
+ assert.equal(await toggle.getAttribute('aria-expanded'),'false')
+ assert.equal((await page.locator('aside').boundingBox()).width,80)
  await page.getByLabel('展开导航').click()
  await page.emulateMedia({reducedMotion:'no-preference'})
+ await page.setViewportSize({width:320,height:640})
+ await checkNarrowHeader()
+ await openDrawer()
+ assert(await drawer.evaluate(el=>{
+   const box=el.getBoundingClientRect()
+   return Math.abs(box.left)<1 && box.right<innerWidth && el.scrollWidth<=el.clientWidth+1
+ }))
+ assert(await project.locator('span').evaluate(el=>el.offsetHeight<=parseFloat(getComputedStyle(el).lineHeight)+1),'GitHub 外链图标应与文字同行')
+ await page.keyboard.press('Tab')
+ assert(await drawer.evaluate(el=>el.contains(document.activeElement)))
+ await page.keyboard.press('Escape')
+ await drawerClosed()
+ assert(await trigger.evaluate(el=>document.activeElement===el))
+ await nav.locator('a').first().evaluate(el=>el.focus())
+ assert(await trigger.evaluate(el=>document.activeElement===el),'关闭的抽屉不能获得焦点')
+ await choosePage('运行概览')
+ await openDrawer()
+ await page.mouse.click(318,310)
+ await drawerClosed()
+ await page.setViewportSize({width:740,height:320})
+ await openDrawer()
+ const lastLink=nav.getByRole('link',{name:'网络优化'})
+ await lastLink.scrollIntoViewIfNeeded()
+ assert(await lastLink.evaluate(el=>{
+   const rect=el.getBoundingClientRect()
+   return rect.top>=0 && rect.bottom<=innerHeight && window.scrollY===0
+ }))
+ await drawer.getByRole('button',{name:'关闭导航'}).click()
+ await drawerClosed()
+ await page.setViewportSize({width:1180,height:820})
+ await toggle.waitFor()
  async function checkFixedHeader(){
    const result=await page.evaluate(()=>{
      const pane=document.querySelector('.page-content')
@@ -336,7 +420,7 @@ async function test(browser){
    }else assert.equal(await spinner.count(),0)
  }
  const toolbar=()=>page.locator('header').evaluate(header=>{
-   const btn=header.querySelector('button')
+   const btn=header.querySelector('button[aria-label="刷新"]')
    return [header.querySelector('.n-base-selection').getBoundingClientRect().x,
            btn.getBoundingClientRect().width,btn.querySelectorAll('svg').length,
            btn.classList.contains('n-button--loading')]
@@ -407,7 +491,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.20.0.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.20.1.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -463,7 +547,7 @@ async function test(browser){
  await enableMod('123').uncheck()
  assert(await page.locator('#includeMods').isHidden())
  await enableMod('123').check()
- if(process.env.WORLD_PREVIEW)await page.screenshot({path:'dist/shared-mods-0.20.0.png'})
+ if(process.env.WORLD_PREVIEW)await page.screenshot({path:'dist/shared-mods-0.20.1.png'})
  await page.locator('#tabM').click()
  await page.locator('.worldCard').first().waitFor()
  assert.equal(await page.evaluate(()=>document.documentElement.scrollHeight-innerHeight),0)
@@ -503,7 +587,7 @@ async function test(browser){
    await page.waitForTimeout(250)
    assert(await presets.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
    assert(await page.locator('#worldPanel').evaluate(el=>el.scrollWidth<=el.clientWidth+1))
-   if(process.env.WORLD_PREVIEW)await page.screenshot({path:'dist/world-presets-0.20.0-'+width+'.png'})
+   if(process.env.WORLD_PREVIEW)await page.screenshot({path:'dist/world-presets-0.20.1-'+width+'.png'})
  }
  const presetAction=async label=>{
    await presets.locator('[aria-label="管理所选预设"]').click()
@@ -548,7 +632,7 @@ async function test(browser){
    assert.ok(layout.columns>=min&&layout.width<400)
    if(width===1920){
      await page.locator('.worldCard img').first().evaluate(img=>img.decode())
-     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.20.0.png'})
+     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.20.1.png'})
      await page.locator('#worldSearch').fill('season_start')
      await page.locator('#generation').click()
      await page.locator('#worldSearch').fill('season_start')
@@ -608,7 +692,7 @@ async function test(browser){
    assert.ok(await page.locator('#starPanel').evaluate(el=>el.scrollWidth<=el.clientWidth))
    const card=page.locator('#jitPanel')
    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
-   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.20.0-'+width+'.png'})
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.20.1-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
@@ -700,8 +784,8 @@ async function test(browser){
  await page.emulateMedia({colorScheme:'dark'})
  await page.locator('.shell.dark').waitFor()
  await page.setViewportSize({width:390,height:820})
- assert.ok(await page.evaluate(()=>document.body.scrollWidth<=innerWidth))
- await click('运行概览')
+ await checkNarrowHeader()
+ await choosePage('运行概览')
  await radius('.rooms article','16px')
  assert.ok(await page.evaluate(()=>document.body.scrollWidth<=innerWidth))
  Object.assign(room,{phase:'running',masterVm:'LuaJIT 已开启',cavesVm:'LuaJIT 已关闭'})
@@ -743,7 +827,7 @@ async function test(browser){
  await page.locator('.shell:not(.dark)').waitFor()
  await page.waitForTimeout(350)
  await checkFixedHeader()
- if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.20.0.png',fullPage:true})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.20.1.png',fullPage:true})
  for(const n of ['5','15','30','60'])await pick('趋势时间范围','最近 '+n+' 分钟')
  for(const i of ['CPU 趋势','内存趋势','模拟速度趋势','实体趋势','玩家趋势'])await pick('趋势指标',i)
  await page.getByText('玩家峰值 2 人').waitFor()
@@ -757,11 +841,11 @@ async function test(browser){
  await page.getByText('CPU峰值 5.8%').waitFor()
  await page.setViewportSize({width:390,height:820})
  rooms.push({...room,id:2,name:'测试二号',port:11001,caves:false})
- await click('运行概览')
+ await choosePage('运行概览')
  await page.getByLabel('刷新',{exact:true}).click()
  await page.getByText('192.0.2.10:11001',{exact:true}).waitFor()
  assert.deepEqual(await page.locator('.direct code').allTextContents(),['192.0.2.10:10999','192.0.2.10:11001'])
- await click('存档管理')
+ await choosePage('存档管理')
  const archive=page.locator('.archives')
  await archive.getByText('地面 + 洞穴',{exact:true}).first().waitFor()
  await archive.getByText(/仅打包.*洞穴缺少有效索引或数字快照/).first().waitFor()
@@ -852,7 +936,7 @@ async function test(browser){
   const old=page.viewportSize()
   await page.setViewportSize({width:1440,height:1100})
   await page.waitForTimeout(400)
-  await archive.screenshot({path:'dist/backup-plan-0.20.0.png',animations:'disabled'})
+  await archive.screenshot({path:'dist/backup-plan-0.20.1.png',animations:'disabled'})
   await page.setViewportSize(old)
  }
  await pick('保留数量','1 份')
@@ -880,7 +964,23 @@ async function test(browser){
  if(process.env.BACKUP_PREVIEW){
   await archive.evaluate(el=>el.scrollIntoView({block:'start'}))
   await page.waitForTimeout(300)
-  await page.screenshot({path:'dist/backup-mobile-0.20.0.png',animations:'disabled'})
+  await page.screenshot({path:'dist/backup-mobile-0.20.1.png',animations:'disabled'})
+ }
+ if(process.env.DRAWER_PREVIEW){
+  backupMessage=''
+  backupPlan={hours:3,keep:24,next:Math.floor(Date.now()/1000)+10800,rev:'drawer-preview'}
+  await page.setViewportSize({width:390,height:810})
+  await archive.getByText('刷新列表',{exact:true}).click()
+  await archive.locator('.summary [role=status]').waitFor({state:'hidden'})
+  await archive.getByText('每 3 小时 · 保留 24 份',{exact:true}).waitFor()
+  await page.locator('.page-content').evaluate(el=>el.scrollTop=0)
+  await page.mouse.move(389,0)
+  await page.screenshot({path:'dist/drawer-closed-0.20.1.png',animations:'disabled'})
+  await openDrawer()
+  await drawer.locator('.brand img').evaluate(img=>img.decode())
+  await page.screenshot({path:'dist/drawer-open-0.20.1.png',animations:'disabled'})
+  await page.keyboard.press('Escape')
+  await drawerClosed()
  }
  await page.setViewportSize({width:1180,height:820})
  room.phase='running'
@@ -1082,7 +1182,7 @@ async function test(browser){
      await page.setViewportSize({width,height:width===390?1700:1080})
      await settings.screenshot({path:'dist/proxy-'+width+'.png'})
    }
-   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.20.0.png'})
+   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.20.1.png'})
  }
  await page.setViewportSize({width:390,height:820})
  await proxy.fill('other.test')
@@ -1126,7 +1226,7 @@ async function test(browser){
  }))
  if(process.env.MOD_PREVIEW){
    await page.waitForTimeout(450)
-   await page.screenshot({path:'dist/mods-0.20.0.png'})
+   await page.screenshot({path:'dist/mods-0.20.1.png'})
  }
  await page.locator('.catalog-open').click()
  await profile.getByText('98.0%',{exact:true}).waitFor()
@@ -1290,7 +1390,7 @@ async function test(browser){
  delete room.modsC
  delete room.modOptions
  batchFixture=true
- await click('模组管理')
+ await choosePage('模组管理')
  await libraryTab()
  await page.getByLabel('刷新',{exact:true}).click()
  await page.getByText('临时模组',{exact:true}).waitFor()
@@ -1317,7 +1417,7 @@ async function test(browser){
  await page.getByText(/已提交 1 项后台任务/).waitFor()
  assert.equal(posts.at(-1),'tasks\nsubmit\nrepair\n123')
  tasks=[{key:'job777',id:'777',state:'failed',mode:'update',message:'模拟下载失败',created:1700000000},{key:'job123',id:'123',state:'queued',mode:'repair',message:'等待处理',created:1700000000}]
- await page.locator('nav a[href="#/tasks"]').click()
+ await choosePage('任务中心')
  await page.getByLabel('刷新',{exact:true}).click()
  await page.locator('.tasks').getByText('模拟下载失败',{exact:true}).waitFor()
  await page.setViewportSize({width:390,height:720})
@@ -1331,7 +1431,7 @@ async function test(browser){
  await page.getByLabel('刷新',{exact:true}).click()
  await page.locator('.tasks').getByText(queueError,{exact:true}).waitFor()
  assert(await page.locator('.tasks').getByRole('button',{name:'重试'}).first().isDisabled())
- await page.locator('nav a[href$="/mods"]').click()
+ await choosePage('模组管理')
  await page.locator('.task-link').getByText(queueError,{exact:true}).waitFor()
  queueError=''
  await page.getByLabel('刷新',{exact:true}).click()
@@ -1339,10 +1439,10 @@ async function test(browser){
  tasks=[{key:'new123',id:'123',mode:'update',state:'blocked',message:'请先停服',created:1700000000}]
  batchJob={taskKey:'stale123',stage:'failed',id:'123',rootId:'123',message:'过期的任务记录'}
  await refresh.click()
- await page.locator('nav a[href="#/tasks"]').click()
+ await choosePage('任务中心')
  await page.locator('.tasks').getByText('等待停服',{exact:true}).waitFor()
  assert.equal(await page.getByText('过期的任务记录').count(),0)
- await page.locator('nav a[href="#/"]').click()
+ await choosePage('运行概览')
  await page.getByRole('button',{name:/全局令牌/}).click()
  await page.locator('#globalValue').fill('mock-test-token')
  roomsStatus=403

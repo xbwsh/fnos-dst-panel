@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import {computed, watch,provide,ref,onMounted} from 'vue'
-import {useStorage,usePreferredDark,useIntervalFn,useDocumentVisibility} from '@vueuse/core'
+import {useStorage,usePreferredDark,useIntervalFn,useDocumentVisibility,useMediaQuery} from '@vueuse/core'
 import {NConfigProvider,NButton,NSelect,darkTheme,type GlobalThemeOverrides} from 'naive-ui'
-import {ListChecks,Archive,ArrowUpRight,CodeXml,Activity,LayoutDashboard,PanelLeft,Puzzle,Network,Package,RefreshCw} from '@lucide/vue'
+import {Menu,X,ListChecks,Archive,ArrowUpRight,CodeXml,Activity,LayoutDashboard,PanelLeft,Puzzle,Network,Package,RefreshCw} from '@lucide/vue'
 import {usePanel} from './stores/panel'
 import {useRoute} from 'vue-router'
 import {controlsKey} from './management/context'
@@ -22,7 +22,7 @@ const themeOverrides:GlobalThemeOverrides={
   Dialog:{borderRadius:'var(--dst-radius-surface)'},
   Card:{borderRadius:'var(--dst-radius-surface)'}
 }
-const credit='v0.20.0 · 关东'
+const credit='v0.20.1 · 关东'
 const repository='https://github.com/xbwsh/fnos-dst-panel'
 const panel=usePanel()
 const route=useRoute()
@@ -38,7 +38,29 @@ root.innerHTML='<style>'+scrollbarStyle+controlsStyle+'</style>'+controlsHtml
 const confirmation=ref<InstanceType<typeof PanelConfirm>>()
 const requestConfirm=(...args:Parameters<InstanceType<typeof PanelConfirm>['ask']>)=>confirmation.value?.ask(...args)??Promise.resolve(false)
 watch(()=>panel.roomsStale,stale=>{if(stale)confirmation.value?.dismiss()})
-watch(()=>route.fullPath,()=>confirmation.value?.dismiss())
+// The same navigation moves into a native modal on small fnOS windows.
+const compact=useMediaQuery('(max-width: 820px), (orientation: portrait) and (max-width: 1100px)')
+const drawer=ref<HTMLDialogElement>()
+const drawerOpen=ref(false)
+function openDrawer(){
+  if(!compact.value||!drawer.value||drawer.value.open)return
+  drawer.value.showModal()
+  drawerOpen.value=true
+  drawer.value.querySelector('[aria-current="page"]')?.scrollIntoView({block:'nearest'})
+}
+function closeDrawer(){
+  drawer.value?.close()
+  drawerOpen.value=false
+}
+function onNavClick(event:MouseEvent){
+  // Re-selecting the current page does not trigger a route change.
+  if(drawerOpen.value && event.target instanceof Element && event.target.closest('a'))closeDrawer()
+}
+watch(compact,closeDrawer)
+watch(()=>route.fullPath,()=>{
+  confirmation.value?.dismiss()
+  closeDrawer()
+})
 watch([()=>route.path,()=>route.query.tab,editorVisible],()=>{
   if(content.value)content.value.scrollTop=0
 },{flush:'post'})
@@ -81,10 +103,15 @@ watch(visibility,v=>{if(v==='visible')reload()})
     <WorldPresets :key="preview.draftId" :preview="preview" />
   </div>
 </Teleport>
-<div class="shell" :class="{dark,collapsed,editing:editorVisible}">
+<div class="shell" :class="{dark,compact,collapsed:collapsed&&!compact,editing:editorVisible}">
+  <dialog id="nav-drawer" class="nav-drawer" ref="drawer" aria-label="主菜单"
+    @click.self="closeDrawer" @cancel.prevent="closeDrawer" @close="drawerOpen=!!drawer?.open"></dialog>
+  <Teleport defer to="#nav-drawer" :disabled="!compact">
   <aside>
-    <div class="brand"><img :src="'/app/dstpanel/icon.png'"  alt=""><b>饥荒联机版<br>开服管理</b></div>
-    <nav id="panel-nav" aria-label="主导航">
+    <div class="brand"><img :src="'/app/dstpanel/icon.png'"  alt=""><b>饥荒联机版<br>开服管理</b>
+      <button v-if="compact" type="button" class="drawer-close" aria-label="关闭导航" @click="closeDrawer"><X :size="21"/></button>
+    </div>
+    <nav id="panel-nav" aria-label="主导航" @click="onNavClick">
       <RouterLink to="/" title="运行概览"><LayoutDashboard/> <span>运行概览</span></RouterLink>
       <RouterLink to="/performance" title="性能中心"><Activity/> <span>性能中心</span></RouterLink>
       <RouterLink to="/mods" title="模组管理"><Puzzle/> <span>模组管理</span></RouterLink>
@@ -93,15 +120,20 @@ watch(visibility,v=>{if(v==='visible')reload()})
       <RouterLink to="/tools" title="安装与更新"><Package/> <span>安装与更新</span></RouterLink>
       <RouterLink to="/network" title="网络优化"><Network/> <span>网络优化</span></RouterLink>
     </nav>
-    <button class="nav-toggle" aria-controls="panel-nav" :aria-expanded="!collapsed" :title="collapsed?'展开导航':'收起导航'" @click="collapsed=!collapsed" :aria-label="collapsed?'展开导航':'收起导航'"><PanelLeft/> <span>收起导航</span></button>
+    <button v-if="!compact" class="nav-toggle" aria-controls="panel-nav" :aria-expanded="!collapsed" :title="collapsed?'展开导航':'收起导航'" @click="collapsed=!collapsed" :aria-label="collapsed?'展开导航':'收起导航'"><PanelLeft/> <span>收起导航</span></button>
     <div class="sidebar-meta">
       <a class="project-link" :href="repository" target="_blank" rel="noopener noreferrer" title="在 GitHub 查看项目" aria-label="在 GitHub 查看项目"><CodeXml :size="18"/><span>GitHub<ArrowUpRight :size="14"/></span></a>
       <small class="app-credit">{{credit}}</small>
     </div>
   </aside>
+  </Teleport>
   <main>
     <header class="flex items-center justify-between gap-3 flex-wrap">
-      <h1>{{ editorVisible?'房间配置':$route.meta.title }}</h1>
+      <div class="page-heading">
+        <button v-if="compact" type="button" class="drawer-trigger" aria-label="打开导航"
+          aria-controls="nav-drawer" aria-haspopup="dialog" :aria-expanded="drawerOpen" @click="openDrawer"><Menu :size="22"/></button>
+        <h1>{{ editorVisible?'房间配置':$route.meta.title }}</h1>
+      </div>
       <div class="flex items-center gap-2">
         <span class="theme-label">主题</span>
         <NSelect v-model:value="theme" :options="choices" :consistent-menu-width="false" class="theme-picker" aria-label="主题"/>
@@ -118,7 +150,6 @@ watch(visibility,v=>{if(v==='visible')reload()})
         <footer v-if="!panel.error">{{ toolsVisible?'本地状态刷新于':'最近更新' }} {{ panel.updated }}　·　{{ toolsVisible?'点击「检查全部更新」查询上游版本':'每 5 秒刷新' }}</footer>
       </template>
       <p v-else-if="!panel.error && !panel.management" role="status">正在连接管理服务…</p>
-      <small class="mobile-credit">{{credit}} · <a :href="repository" target="_blank" rel="noopener noreferrer">GitHub ↗</a></small>
     </div>
   </main>
 </div>
