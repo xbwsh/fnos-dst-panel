@@ -1,8 +1,13 @@
+<script lang="ts">
+// Keep only preview URLs for the open panel. Version checks always use fresh data.
+const coverCache=new Map<string,{url:string,expires:number}>()
+</script>
+
 <script setup lang="ts">
-import {computed,inject,ref,onBeforeUnmount} from 'vue'
+import {computed,inject,ref,onBeforeUnmount,watch} from 'vue'
 import {useRouter} from 'vue-router'
 import {NButton,NInput} from 'naive-ui'
-import {Download} from '@lucide/vue'
+import {Download,Puzzle} from '@lucide/vue'
 import {controlsKey} from '../management/context'
 import {usePanel} from '../stores/panel'
 import {postRoom,type Workshop} from '../api'
@@ -55,22 +60,73 @@ function routeInfo(data:{source:string,route:string,ms:number,retried:boolean,ca
   const time=data.cacheAge==null?data.ms+' ms':Math.ceil(data.cacheAge/60)+' 分钟内的缓存'
   return [data.source,data.route,time,data.retried&&data.cacheAge==null?'已重试':'',data.notice].filter(Boolean).join(' · ')
 }
-async function catalog(args:string[],remember=true){
+const covers=ref<Record<string,string>>({})
+function rememberCover(item:Remote){
+  if(!item.image||!installed(item.id))return
+  covers.value[item.id]=item.image
+  coverCache.set(item.id,{url:item.image,expires:Date.now()+30*60_000})
+}
+function coverFailed(id:string){
+  delete covers.value[id]
+  coverCache.delete(id)
+}
+async function queryWorkshop(args:string[]){
   const {ticket}=await postRoom(['catalog',...args].join('\n'))
   const until=Date.now()+119000
   for(let i=0;!gone&&Date.now()<until;i++){
     await delay(i<6?500:1200)
     const data=await postRoom('catalog\npoll\n'+ticket)
     if(data.pending)continue
+    if(gone)throw Error('页面已关闭')
+    for(const item of data.rows??[])rememberCover(item)
+    return data
+  }
+  throw Error('查询超时，请重试')
+}
+async function catalog(args:string[],remember=true){
+    const data=await queryWorkshop(args)
     for(const id of data.clientIds??[])clientIds.value.add(id)
     if(remember&&data.cacheAge==null)for(const item of data.rows){
       clientIds.value.delete(item.id)
       records.value[item.id]=item
     }
     return data
-  }
-  throw Error('查询超时，请重试')
 }
+// Background previews must not change update badges or interrupt foreground actions.
+let fetchingCovers=false
+const queued=new Set<string>()
+async function loadCovers(){
+  if(fetchingCovers)return
+  fetchingCovers=true
+  try{
+    while(!gone&&queued.size){
+      const ids=Array.from(queued).slice(0,40)
+      for(const id of ids)queued.delete(id)
+      try{await queryWorkshop(['check',ids.join(',')])}
+      catch{break} // Offline libraries remain usable with placeholders.
+    }
+  }finally{fetchingCovers=false}
+}
+watch(()=>library.value.items.map(m=>m.id).join(','),(_,previous)=>{
+  const known=new Set(previous?.split(','))
+  const ids=new Set(library.value.items.map(m=>m.id))
+  for(const id of coverCache.keys())if(!ids.has(id))coverCache.delete(id)
+  for(const id of known)if(!ids.has(id)){
+    queued.delete(id)
+    delete covers.value[id]
+  }
+  for(const id of ids){
+    if(known.has(id))continue
+    const cached=coverCache.get(id)
+    if(cached)covers.value[id]=cached.url
+    if(!cached||cached.expires<=Date.now()){
+      const record=records.value[id]
+      if(record?.image)rememberCover(record)
+      else queued.add(id)
+    }
+  }
+  void loadCovers()
+},{immediate:true})
 async function browse(n=1){
   if(loading.value)return
   loading.value=true;libraryError.value=false;error.value='';summary.value=''
@@ -266,12 +322,19 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
     <p v-if="error&&libraryError" role="alert" class="warn">{{error}}</p>
     <p v-if="!rows.length">{{library.items.length?'没有匹配的模组':'模组库为空，添加后可在多个房间共用。'}}</p>
     <div v-for="item in rows" :key="item.id" class="mod-row">
-      <div>
+      <div class="mod-identity">
+        <span class="mod-cover" aria-hidden="true">
+          <img v-if="covers[item.id]" :key="covers[item.id]" :src="covers[item.id]" alt="" width="72" height="72"
+            loading="lazy" decoding="async" referrerpolicy="no-referrer" @error="coverFailed(item.id)"/>
+          <Puzzle v-else :size="26" :stroke-width="1.6"/>
+        </span>
+        <div>
         <strong>{{item.name||records[item.id]?.name||'工坊模组 '+item.id}}</strong>
         <p>{{[item.id,item.author,item.version,item.bytes!=null?(item.bytes/1048576).toFixed(2)+' MiB':''].filter(Boolean).join(' · ')}}</p>
         <p v-if="item.requires?.length">前置 · {{item.requires.map(id=>label(id)+(installed(id)?'':'（缺失）')).join('、')}}</p>
         <span v-if="clientOnly(item.id)" class="warn">仅客户端模组，请取消房间引用后移除。</span>
         <span v-else-if="!item.ready" class="warn">文件不完整，请停用后移除并重新下载</span>
+        </div>
       </div>
       <p>{{item.rooms.length?'已引用 · '+item.rooms.join('、'):'未被房间引用'}}</p>
       <small>{{status(item)}}</small>
@@ -288,7 +351,12 @@ form,.mod-row{display:flex;gap:12px;align-items:center}
 form .n-input{min-width:0;flex:1}
 .filter-mods{width:min(100%,260px)}
 .mod-row{flex-wrap:wrap;border-top:1px solid var(--line);padding-top:16px}
-.mod-row>div{flex:1 1 240px}
+.mod-identity{display:flex;align-items:center;gap:14px;flex:1 1 340px;min-width:0}
+.mod-identity>div{min-width:0;display:grid;gap:4px}
+.mod-identity p{margin:0}
+.mod-cover{flex:none;display:grid;place-items:center;width:72px;height:72px;overflow:hidden;background:var(--bg);color:var(--sub);border-radius:var(--dst-radius-detail);outline:1px solid var(--line);outline-offset:-1px}
+.mod-cover img{width:100%;height:100%;object-fit:cover}
+@media(max-width:560px){.mod-cover{width:56px;height:56px}.mod-identity{gap:10px}.mod-row{gap:8px}}
 p{color:var(--sub);font-size:14px}
 a{color:var(--accent);font-weight:600}
 a svg{display:inline}

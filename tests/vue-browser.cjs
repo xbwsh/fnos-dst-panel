@@ -5,6 +5,7 @@ async function test(browser){
  const page=await browser.newPage({viewport:{width:1180,height:820}})
  page.setDefaultTimeout(3500)
  const errors=[],posts=[]
+ let coverRequests=0
  let clientQuery=false
  let keyConfigured=false
  let scanned=false,score=null,scanCount=0
@@ -18,6 +19,10 @@ async function test(browser){
  const csp=fs.readFileSync('crates/panel/src/main.rs','utf8').match(/Content-Security-Policy: ([^\\]+)/)[1]
  let holdSnapshot
  await page.route('**/*',async route=>{
+  if(route.request().url()==='https://images.steamusercontent.com/fixture.png')
+    return route.fulfill({contentType:'image/png',body:fs.readFileSync('packaging/fnos/ICON_256.PNG')})
+  if(route.request().url()==='https://images.steamusercontent.com/broken.png')
+    return route.fulfill({contentType:'image/png',body:'invalid'})
   const path=new URL(route.request().url()).pathname.slice('/app/dstpanel/'.length)
   if(path==='api/rooms'&&route.request().postData()?.endsWith('\nhistory')){
     const points=Array.from({length:145},(_,i)=>[(144-i)*6,+(26+6*Math.sin(i/7)+i%4).toFixed(1),730112,99,1234,2])
@@ -39,6 +44,14 @@ async function test(browser){
       {label:'物品详情 API',host:'api.steampowered.com',route:'优选直连',ms:123,at:done?1788888888:0,nodes:[{ip:'192.0.2.1',ms:36,dns:'系统 DNS'}]}
     ]}})
   }
+  if(body==='catalog\ncheck\n123,777'){
+    coverRequests++
+    return route.fulfill({json:{ticket:'57'}})
+  }
+  if(body==='catalog\npoll\n57')return route.fulfill({json:{rows:[
+    {id:'123',image:'https://images.steamusercontent.com/fixture.png',manifest:'123'},
+    {id:'777',image:'https://images.steamusercontent.com/broken.png'}
+  ]}})
   if(body==='catalog\nplan\n456')return route.fulfill({json:{ticket:'55'}})
   if(body==='catalog\npoll\n55')return route.fulfill({json:{plan:'55',items:[{id:'777',name:'前置库',installed:true},{id:'888',name:'新前置',installed:false},{id:'456',name:'在线测试模组',installed:false}]}})
   if(body==='catalog\nplan\n123')return route.fulfill({json:{ticket:'56'}})
@@ -233,7 +246,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.10.0.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.10.1.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -305,7 +318,7 @@ async function test(browser){
    assert.ok(layout.columns>=min&&layout.width<400)
    if(width===1920){
      await page.locator('.worldCard img').first().evaluate(img=>img.decode())
-     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.10.0.png'})
+     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.10.1.png'})
      await page.locator('#worldSearch').fill('season_start')
      await page.locator('#generation').click()
      await page.locator('#worldSearch').fill('season_start')
@@ -365,7 +378,7 @@ async function test(browser){
    assert.ok(await page.locator('#starPanel').evaluate(el=>el.scrollWidth<=el.clientWidth))
    const card=page.locator('#jitPanel')
    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
-   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.10.0-'+width+'.png'})
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.10.1-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
@@ -495,7 +508,7 @@ async function test(browser){
  await page.locator('.shell:not(.dark)').waitFor()
  await page.waitForTimeout(350)
  await checkFixedHeader()
- if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.10.0.png',fullPage:true})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.10.1.png',fullPage:true})
  for(const n of ['5','15','30','60'])await page.getByLabel('趋势时间范围').selectOption(n)
  for(const i of ['1','2','3','4','5'])await page.getByLabel('趋势指标').selectOption(i)
  await page.getByText('玩家峰值 2 人').waitFor()
@@ -515,6 +528,24 @@ async function test(browser){
  assert.deepEqual(await page.locator('.direct code').allTextContents(),['192.0.2.10:10999','192.0.2.10:11001'])
  await click('模组管理')
  await page.getByText('测试模组',{exact:true}).waitFor()
+ const cover=page.locator('.mod-row').first().locator('.mod-cover img')
+ await cover.waitFor()
+ await cover.evaluate(img=>img.decode())
+ await page.locator('.mod-cover').last().scrollIntoViewIfNeeded()
+ await page.locator('.mod-cover').last().locator('svg').waitFor({state:'attached'})
+ assert.equal(await page.locator('.mod-cover img').count(),1)
+ assert.equal(await page.locator('.mod-row small').first().innerText(),'待检查')
+ const initialViewport=page.viewportSize()
+ for(const width of [390,1366,1920]){
+   await page.setViewportSize({width,height:820})
+   assert(await page.locator('.mod-row').first().evaluate(e=>e.scrollWidth<=e.clientWidth+1))
+   const rect=await cover.boundingBox()
+   assert.equal(rect.width,width===390?56:72)
+   assert.equal(rect.height,rect.width)
+   if(width===1366&&process.env.MOD_PREVIEW)await page.locator('.workshop').last().screenshot({path:'dist/mod-library-preview.png'})
+ }
+ await page.setViewportSize(initialViewport)
+ assert.equal(coverRequests,1)
  await page.getByText('配置 Steam Web API Key',{exact:true}).waitFor()
  assert.equal(await page.locator('.workshop select[aria-label="工坊排序"]').count(),0)
  assert(await page.getByRole('button',{name:'查询详情'}).isDisabled())
@@ -533,7 +564,7 @@ async function test(browser){
  for(const width of [390,1280,1920,3840]){
    await page.setViewportSize({width,height:820})
    assert(await page.locator('.network').evaluate(e=>e.scrollWidth<=e.clientWidth+1))
-   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.10.0.png'})
+   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.10.1.png'})
  }
  await page.setViewportSize({width:390,height:820})
  await page.locator('.network select').first().selectOption('custom')
@@ -544,7 +575,7 @@ async function test(browser){
  await click('浏览热门')
  await page.getByText('在线测试模组',{exact:true}).waitFor()
  assert(await page.locator('.workshop').first().evaluate(e=>e.scrollWidth<=e.clientWidth+1))
- if(process.env.PREVIEW)await page.screenshot({path:'dist/mods-0.10.0.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/mods-0.10.1.png'})
  await click('收起结果')
  await page.locator('.workshop input').first().fill('https://steamcommunity.com/sharedfiles/filedetails/?id=456&lang=zh')
  await click('下载模组')
