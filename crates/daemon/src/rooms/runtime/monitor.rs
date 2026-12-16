@@ -5,6 +5,7 @@ use std::os::fd::AsRawFd;
 pub(super) struct Monitor {
     shards: BTreeMap<&'static str, Shard>,
     pub kick: Option<String>,
+    pub rewind: Option<(u8, Instant, std::sync::mpsc::Sender<bool>)>,
     started: Option<Instant>,
     last_probe: Option<Instant>,
     lua_test: Option<Instant>,
@@ -721,6 +722,22 @@ impl Monitor {
         for (name, child) in children {
             let shard = self.shards.entry(*name).or_default();
             sample(child.id(), shard);
+            if *name == "Master" {
+                if let Some((n, started, tx)) = self.rewind.take() {
+                    let sent = started.elapsed() < Duration::from_secs(5)
+                        && child.stdin.as_mut().is_some_and(|input| {
+                            input
+                                .write_all(format!("c_rollback({n})\n").as_bytes())
+                                .is_ok()
+                        });
+                    let _ = tx.send(sent);
+                    notice = Some(if sent {
+                        format!("已向地面提交回档请求，回退 {n} 次保存")
+                    } else {
+                        "未能发送回档指令".into()
+                    });
+                }
+            }
 
             if let (Some(stdin), Some(id)) = (
                 child.stdin.as_mut(),
@@ -981,5 +998,35 @@ mod tests {
         let mut s = Shard::default();
         sample(std::process::id(), &mut s);
         assert!(s.sample.is_some() && s.rss.is_some());
+    }
+}
+
+#[test]
+fn rewind_targets_master_once() {
+    let mut m = Monitor::new(true);
+    m.last_probe = Some(Instant::now());
+    let (tx, rx) = std::sync::mpsc::channel();
+    m.rewind = Some((3, Instant::now(), tx));
+    let shell = || {
+        Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut children = [("Caves", shell()), ("Master", shell())];
+    m.tick(&mut children, Path::new("/tmp"));
+    assert_eq!(rx.try_recv(), Ok(true));
+    m.tick(&mut children, Path::new("/tmp"));
+    for (name, child) in children {
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            if name == "Master" {
+                "c_rollback(3)\n"
+            } else {
+                ""
+            }
+        );
     }
 }

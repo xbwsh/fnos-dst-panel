@@ -55,6 +55,80 @@ fn header<'a>(headers: &'a str, key: &str) -> Option<&'a str> {
         .map(|(_, v)| v.trim())
 }
 
+fn archive_upload(mut s: &UnixStream, headers: &str, initial: &[u8]) -> io::Result<String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
+    let len = header(headers, "Content-Length")
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|n| (1..=512 * 1024 * 1024).contains(n) && *n >= initial.len())
+        .ok_or_else(invalid)?;
+    if header(headers, "Transfer-Encoding").is_some() {
+        return Err(invalid());
+    }
+    let dir = dst_protocol::data().join("archive-inbox");
+    fs::create_dir_all(&dir)?;
+    if dir.is_symlink() {
+        return Err(invalid());
+    }
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    let lock = fs::File::options()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(dir.join(".lock"))?;
+    lock.try_lock().map_err(|_| invalid())?;
+    let mut used = 0u64;
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        if entry.file_name() == ".lock" {
+            continue;
+        }
+        let m = entry.metadata()?;
+        if entry.file_name() == ".part" || m.modified()?.elapsed().is_ok_and(|v| v.as_secs() > 3600)
+        {
+            fs::remove_file(entry.path())?
+        } else {
+            used = used.saturating_add(m.len())
+        }
+    }
+    if used.saturating_add(len as u64) > 1024 * 1024 * 1024 {
+        return Err(invalid());
+    }
+    let mut rand = [0; 16];
+    fs::File::open("/dev/urandom")?.read_exact(&mut rand)?;
+    let key = format!("{:032x}", u128::from_ne_bytes(rand));
+    let tmp = dir.join(".part");
+    let mut file = fs::File::options()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let result = (|| {
+        file.write_all(initial)?;
+        s.set_read_timeout(Some(Duration::from_secs(15)))?;
+        let mut left = len - initial.len();
+        let mut buf = [0; 65536];
+        let start = Instant::now();
+        while left > 0 {
+            if start.elapsed().as_secs() > 600 || dst_protocol::stopping() {
+                return Err(invalid());
+            }
+            let n = s.read(&mut buf[..left.min(65536)])?;
+            if n == 0 {
+                return Err(invalid());
+            }
+            file.write_all(&buf[..n])?;
+            left -= n
+        }
+        file.sync_all()?;
+        fs::rename(&tmp, dir.join(&key))?;
+        Ok(key)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
 fn upload(mut s: &UnixStream, headers: &str, initial: &[u8]) -> io::Result<bool> {
     let Some(slot) = header(headers, "X-DST-Slot") else {
         return Ok(false);
@@ -145,7 +219,12 @@ fn serve(mut s: UnixStream) -> io::Result<()> {
     }
     if method == "POST" {
         let rooms = uri == "/app/dstpanel/api/rooms";
-        let action = if rooms { "rooms" } else { "steamcmd" };
+        let importing = uri == "/app/dstpanel/api/archive/upload";
+        let action = if rooms || importing {
+            "rooms"
+        } else {
+            "steamcmd"
+        };
         // Browser forms cannot add this header. Do not enable cross-origin preflight.
         if !headers
             .lines()
@@ -158,6 +237,16 @@ fn serve(mut s: UnixStream) -> io::Result<()> {
                 .any(|(k, v)| k.eq_ignore_ascii_case("Sec-Fetch-Site") && v.trim() != "same-origin")
         {
             return reply("403 Forbidden", "application/json", "{}");
+        }
+        if importing {
+            return match archive_upload(&s, headers, &buf[pos..n]) {
+                Ok(k) => reply("200 OK", "application/json", &format!(r#"{{"key":"{k}"}}"#)),
+                Err(_) => reply(
+                    "400 Bad Request",
+                    "application/json",
+                    r#"{"error":"上传失败，请检查文件大小、可用空间或是否有其他上传任务"}"#,
+                ),
+            };
         }
         if rooms {
             let len = header(headers, "Content-Length")
@@ -451,6 +540,7 @@ mod tests {
             fs::create_dir(&tmp).unwrap();
             let ok = std::process::Command::new(std::env::current_exe().unwrap())
                 .env("TRIM_PKGVAR", &tmp)
+                .env("TRIM_APPDEST", &tmp)
                 .env("DST_DOWNLOAD_FIXTURE", "1")
                 .args(["--exact", "tests::backup_download"])
                 .status()
@@ -465,6 +555,36 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         let file = folder.join("world.tar.gz");
         fs::write(&file, b"archive-bytes").unwrap();
+        let upload = |len: usize, admin: bool| {
+            let (mut client, server) = UnixStream::pair().unwrap();
+            let headers = if admin {
+                "X-Trim-Userid: 1000\r\nX-Trim-Isadmin: true\r\n"
+            } else {
+                ""
+            };
+            write!(client,"POST /app/dstpanel/api/archive/upload HTTP/1.1\r\n{headers}X-DST-Action: rooms\r\nContent-Length: {len}\r\n\r\nabc").unwrap();
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+            serve(server).unwrap();
+            let mut response = String::new();
+            client.read_to_string(&mut response).unwrap();
+            response
+        };
+        assert!(upload(3, false).starts_with("HTTP/1.1 401"));
+        assert!(upload(4, true).starts_with("HTTP/1.1 400"));
+        assert!(!dst_protocol::data().join("archive-inbox/.part").exists());
+        let ok = upload(3, true);
+        assert!(ok.starts_with("HTTP/1.1 200"));
+        let ticket = ok
+            .split("\"key\":\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap();
+        assert_eq!(
+            fs::read(dst_protocol::data().join("archive-inbox").join(ticket)).unwrap(),
+            b"abc"
+        );
         let request = |key: &str, admin: bool| {
             let (mut c, s) = UnixStream::pair().unwrap();
             let headers = if admin {

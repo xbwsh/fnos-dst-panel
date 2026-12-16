@@ -1,3 +1,5 @@
+mod import;
+mod plan;
 use super::*;
 use json::object;
 use std::{collections::BTreeMap, process::Command, sync::Mutex};
@@ -74,6 +76,11 @@ fn clear(p: &Path) -> Result<()> {
     Ok(())
 }
 fn create(base: &Path, world: &Path, auto: bool) -> Result<()> {
+    create_kind(base, world, if auto { "protect" } else { "manual" })
+}
+fn create_kind(base: &Path, world: &Path, kind: &str) -> Result<()> {
+    let auto = kind == "protect";
+    let before = plan::fingerprint(world)?;
     let paths = saves(world)?;
     if paths.is_empty() {
         return if auto {
@@ -117,12 +124,15 @@ fn create(base: &Path, world: &Path, auto: bool) -> Result<()> {
         return Err("压缩失败，请检查 tar、gzip 和磁盘空间");
     }
     sync(&file)?;
+    if before != plan::fingerprint(world)? {
+        return Err("检测到游戏写档，本次备份已取消，请稍后重试");
+    }
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| IO)?
         .as_secs();
     let key = generation()?;
-    let info = object! {id:key.as_str(),at:at,auto:auto,master:paths.iter().any(|s|s.starts_with("Master")),caves:paths.iter().any(|s|s.starts_with("Caves")),bytes:disk(file.metadata())?.len(),sha256:digest(&stage)?};
+    let info = object! {id:key.as_str(),at:at,auto:auto,kind:kind,master:paths.iter().any(|s|s.starts_with("Master")),caves:paths.iter().any(|s|s.starts_with("Caves")),bytes:disk(file.metadata())?.len(),sha256:digest(&stage)?};
     write(stage.join("info"), &info.dump())?;
     sync(&stage)?;
     disk(fs::rename(stage, base.join(key)))?;
@@ -293,14 +303,62 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
             }
         }
         items.sort_by_key(|row| std::cmp::Reverse(row["at"].as_u64()));
-        return Ok(object! {protocol:1,items:items,task:task,message:message}.dump());
+        let snapshots = if task.is_empty() {
+            plan::snapshots(&world).unwrap_or_default()
+        } else {
+            vec![]
+        };
+        return Ok(object! {protocol:1,items:items,task:task,message:message,schedule:plan::load(&base),snapshots:snapshots}.dump());
     }
     if !task.is_empty() {
         return Err(BUSY);
     }
+    if *op == "schedule" {
+        plan::configure(&base, key)?;
+        return Ok(object! {protocol:1,saved:true}.dump());
+    }
+    let mut source = None;
+    let mut upload = None;
+    let mut count = 0;
     let task = match *op {
         "create" if key.is_empty() => "备份",
         "restore" if valid(key) => "恢复",
+        "due" if plan::due(&plan::load(&base)) => "定时备份",
+        "import" if valid(key) => {
+            let dir = root.parent().ok_or(IO)?.join("archive-inbox");
+            let file = dir.join(key);
+            if !folder(&dir)? || !disk(fs::symlink_metadata(&file))?.is_file() {
+                return Err("上传文件不存在，请重新选择");
+            }
+            upload = Some(file);
+            "导入"
+        }
+        "migrate" => {
+            let (from, backup) = key.split_once(':').ok_or(IO)?;
+            let from = from
+                .parse::<u16>()
+                .ok()
+                .filter(|v| *v != id && (1..=LIMIT).contains(v))
+                .ok_or(IO)?;
+            let src = super::room(root, from).join("backups");
+            if !valid(backup) || !folder(&src)? {
+                return Err(BAD);
+            }
+            info(&src, backup)?;
+            source = Some((src, backup.to_owned()));
+            "迁移"
+        }
+        "rewind" => {
+            count = key
+                .parse::<u8>()
+                .ok()
+                .filter(|n| (1..=10).contains(n))
+                .ok_or("仅支持回退 1 至 10 次保存")?;
+            if runtime::status(id) != "running" {
+                return Err("请等待房间运行就绪");
+            }
+            "回档"
+        }
         "delete" if valid(key) => {
             let dir = base.join(key);
             if !folder(&dir)? {
@@ -312,31 +370,52 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
         }
         _ => return Err(IO),
     };
-    if runtime::active(id) {
-        return Err("请先正常停止房间");
+    if *op == "restore" {
+        if runtime::active(id) {
+            return Err("请先正常停止房间");
+        }
+        private_dir(world.parent().ok_or(IO)?)?;
+        private_dir(&world)?;
     }
-    if !folder(&world)? {
-        return Err("尚无存档目录，请先启动房间并保存");
+    if matches!(*op, "create" | "due") && runtime::active(id) && runtime::status(id) != "running" {
+        return Err("请等待房间启停完成");
     }
+    let operation = op.to_string();
     let key = key.to_string();
     jobs.insert(id, (task, ""));
     if std::thread::Builder::new()
         .spawn(move || {
-            let result = if task == "备份" {
-                create(&base, &world, false)
-            } else {
-                restore(&base, &world, &key)
+            let result = match operation.as_str() {
+                "create" => create(&base, &world, false),
+                "due" => plan::run(&base, &world),
+                "restore" => restore(&base, &world, &key),
+                "rewind" => plan::rewind(&base, &world, id, count),
+                "import" => upload
+                    .as_ref()
+                    .ok_or(IO)
+                    .and_then(|p| import::import(&base, p)),
+                "migrate" => source
+                    .as_ref()
+                    .ok_or(IO)
+                    .and_then(|(src, id)| import::migrate(&base, src, id)),
+                _ => Err(IO),
             };
+            if let Some(p) = upload {
+                let _ = fs::remove_file(p);
+            }
             let _ = clear(&base.join(".writing"));
             let status = match rollback(&base, &world)
                 .and_then(|_| clear(&base.join(".restored")))
                 .and_then(|_| clear(&base.join(".unpack")))
             {
                 Err(_) => "清理或回滚未完成，请检查磁盘并刷新",
-                Ok(()) => result.err().unwrap_or(if task == "备份" {
-                    "备份完成"
-                } else {
-                    "恢复完成，请核对模组后再启动"
+                Ok(()) => result.err().unwrap_or(match operation.as_str() {
+                    "restore" => "恢复完成，请核对模组后再启动",
+                    "import" => "已导入为本地备份，尚未替换当前世界",
+                    "migrate" => "已复制为本地备份，尚未替换当前世界",
+                    "rewind" => "回档指令已写入地面控制台，请进游戏核对进度",
+                    "due" => "定时备份完成",
+                    _ => "备份完成",
                 }),
             };
             JOBS.lock().unwrap().insert(id, ("", status));
@@ -348,7 +427,9 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
     }
     Ok(object! {protocol:1,task:task}.dump())
 }
-
+pub(super) fn tick(root: &Path) {
+    plan::tick(root)
+}
 #[test]
 fn archive_round_trip_and_interruption() {
     let root = std::env::temp_dir().join(generation().unwrap());
@@ -441,4 +522,114 @@ fn archive_commands() {
     assert_eq!(list()["items"].len(), 1);
     forget(31);
     clear(&base).unwrap();
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+    fn zip_fixture(file: &Path, names: &[&str]) {
+        let mut z = zip::ZipWriter::new(fs::File::create(file).unwrap());
+        for name in names {
+            z.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.write_all(b"x").unwrap();
+        }
+        z.finish().unwrap();
+    }
+    #[test]
+    fn zip_import_migrate_and_restore() {
+        let root = std::env::temp_dir().join(generation().unwrap());
+        let from = root.join("from");
+        let to = root.join("to");
+        let world = root.join("world");
+        for p in [&from, &to, &world] {
+            private_dir(p).unwrap()
+        }
+        let input = root.join("world.zip");
+        zip_fixture(
+            &input,
+            &[
+                "Cluster_1/Master/save/session/ABCD/0000000002",
+                "Cluster_1/Master/save/session/ABCD/0000000001",
+                "Cluster_1/Caves/save/shardindex",
+                "Cluster_1/cluster_token.txt",
+                "Cluster_1/Master/modoverrides.lua",
+            ],
+        );
+        import::import(&from, &input).unwrap();
+        assert!(!from.join(".unpack/cluster_token.txt").exists());
+        assert!(!from.join(".unpack/Master/modoverrides.lua").exists());
+        clear(&from.join(".unpack")).unwrap();
+        let id = |p: &Path| {
+            fs::read_dir(p)
+                .unwrap()
+                .find_map(|e| {
+                    let v = e.unwrap().file_name().to_string_lossy().into_owned();
+                    valid(&v).then_some(v)
+                })
+                .unwrap()
+        };
+        let key = id(&from);
+        assert_eq!(info(&from, &key).unwrap()["kind"], "import");
+        import::migrate(&to, &from, &key).unwrap();
+        clear(&to.join(".unpack")).unwrap();
+        assert_eq!(info(&to, &id(&to)).unwrap()["kind"], "migration");
+        restore(&to, &world, &id(&to)).unwrap();
+        assert_eq!(read(world.join("Caves/save/shardindex")).unwrap(), "x");
+        assert_eq!(plan::snapshots(&world).unwrap()[0]["number"], "0000000002");
+        assert!(from.join(key).is_dir());
+        assert!(runtime::rewind(29, 0).is_err());
+        assert!(runtime::rewind(29, 11).is_err());
+        assert!(runtime::rewind(29, 1).is_err());
+        clear(&root).unwrap()
+    }
+    #[test]
+    fn reject_bad_uploads() {
+        let root = std::env::temp_dir().join(generation().unwrap());
+        private_dir(&root).unwrap();
+        let file = root.join("upload.zip");
+        for names in [
+            vec!["Master/save/../../escaped"],
+            vec!["Master/save/data"],
+            vec!["cluster_token.txt"],
+            vec!["A/Master/save/shardindex", "B/Caves/save/shardindex"],
+        ] {
+            zip_fixture(&file, &names);
+            assert!(import::import(&root, &file).is_err());
+            assert!(!root.join(".unpack/escaped").exists());
+            clear(&root.join(".unpack")).unwrap()
+        }
+        clear(&root).unwrap()
+    }
+    #[test]
+    fn scheduled_retention() {
+        let root = std::env::temp_dir().join(generation().unwrap());
+        let world = root.join("world");
+        let base = root.join("archive");
+        private_dir(&base).unwrap();
+        private_dir(&world.join("Master/save")).unwrap();
+        write(world.join("Master/save/shardindex"), "test").unwrap();
+        plan::configure(&base, "1:1").unwrap();
+        assert!(!plan::due(&plan::load(&base)));
+        assert!(plan::configure(&base, "1:0").is_err());
+        create(&base, &world, false).unwrap();
+        create(&base, &world, true).unwrap();
+        plan::run(&base, &world).unwrap();
+        plan::run(&base, &world).unwrap();
+        let mut kinds: Vec<_> = fs::read_dir(&base)
+            .unwrap()
+            .filter_map(|e| info(&base, &e.unwrap().file_name().to_string_lossy()).ok())
+            .map(|v| v["kind"].to_string())
+            .collect();
+        kinds.sort();
+        assert_eq!(kinds, ["manual", "protect", "scheduled"]);
+        let cfg = plan::load(&base);
+        assert_eq!(
+            cfg["next"].as_u64().unwrap() - cfg["last"].as_u64().unwrap(),
+            3600
+        );
+        plan::configure(&base, "0:1").unwrap();
+        assert_eq!(plan::load(&base)["next"], 0);
+        clear(&root).unwrap()
+    }
 }

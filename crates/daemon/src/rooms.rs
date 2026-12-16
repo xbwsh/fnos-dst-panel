@@ -605,6 +605,10 @@ fn delete_only_confirmed_room_and_reuse_clean_slot() {
 fn handle(root: &Path, body: Option<&str>) -> Result<String> {
     recover(root)?;
     if let Some(input) = body {
+        if input == "archive-tick" {
+            archive::tick(root);
+            return Ok(r#"{"protocol":1,"ok":true}"#.into());
+        }
         if let Some(op) = input.strip_prefix("archive\n") {
             return archive::action(root, op);
         }

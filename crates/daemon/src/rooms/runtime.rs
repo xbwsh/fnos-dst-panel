@@ -64,6 +64,27 @@ pub(super) fn status(id: u16) -> &'static str {
 pub(super) fn forget(id: u16) {
     SESSIONS.lock().unwrap().remove(&id);
 }
+pub(super) fn rewind(id: u16, count: u8) -> Result<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    {
+        let session = session(id);
+        let mut state = session.lock().unwrap();
+        if !(1..=10).contains(&count)
+            || state.reported() != "running"
+            || !state.command.is_empty()
+            || state.monitor.log_only("Master")
+            || stopping()
+        {
+            return Err("请等待地面控制台就绪，未发送回档指令");
+        }
+        state.monitor.rewind = Some((count, Instant::now(), tx));
+    }
+    if rx.recv_timeout(Duration::from_secs(6)) == Ok(true) {
+        Ok(())
+    } else {
+        Err("未确认回档指令提交，请检查游戏日志")
+    }
+}
 pub(super) fn active(id: u16) -> bool {
     !matches!(status(id), "" | "failed")
 }
@@ -778,7 +799,7 @@ pub(super) fn action(root: &Path, input: &str) -> Result<Option<String>> {
         .ok()
         .filter(|id| (1..=LIMIT).contains(id))
         .ok_or("房间编号无效")?;
-    if super::archive::busy(id) {
+    if super::archive::busy(id) && matches!(*op, "start" | "restart") {
         return Err("存档任务尚未完成");
     }
     let config = room(root, id).join("config");

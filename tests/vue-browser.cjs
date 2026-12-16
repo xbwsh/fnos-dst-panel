@@ -31,10 +31,11 @@ async function test(browser){
   if(route.request().url()==='https://images.steamusercontent.com/broken.png')
     return route.fulfill({contentType:'image/png',body:'invalid'})
   const path=new URL(route.request().url()).pathname.slice('/app/dstpanel/'.length)
+  if(path==='api/archive/upload')return route.fulfill({json:{key:'c'.repeat(32)}})
   if(path==='api/rooms'&&route.request().postData()?.startsWith('archive\n')){
     const op=route.request().postData().split('\n')[3]
     if(op!=='list')backupTasks.push(op)
-    return route.fulfill({json:{items:[{id:'a'.repeat(32),at:1700000000,bytes:1024,caves:true,master:true}],task:'',message:''}})
+    return route.fulfill({json:{schedule:{hours:0,keep:7,next:0},snapshots:[{number:'0000123',at:1700000000,bytes:1024}],items:[{id:'a'.repeat(32),at:1700000000,bytes:1024,caves:true,master:true}],task:'',message:''}})
   }
   if(path==='api/rooms'&&route.request().postData()?.endsWith('\nhistory')){
     const points=Array.from({length:145},(_,i)=>[(144-i)*6,+(26+6*Math.sin(i/7)+i%4).toFixed(1),730112,99,1234,2])
@@ -317,7 +318,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.14.1.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.15.0.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -407,7 +408,7 @@ async function test(browser){
    assert.ok(layout.columns>=min&&layout.width<400)
    if(width===1920){
      await page.locator('.worldCard img').first().evaluate(img=>img.decode())
-     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.14.1.png'})
+     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.15.0.png'})
      await page.locator('#worldSearch').fill('season_start')
      await page.locator('#generation').click()
      await page.locator('#worldSearch').fill('season_start')
@@ -467,7 +468,7 @@ async function test(browser){
    assert.ok(await page.locator('#starPanel').evaluate(el=>el.scrollWidth<=el.clientWidth))
    const card=page.locator('#jitPanel')
    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
-   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.14.1-'+width+'.png'})
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.15.0-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
@@ -602,7 +603,7 @@ async function test(browser){
  await page.locator('.shell:not(.dark)').waitFor()
  await page.waitForTimeout(350)
  await checkFixedHeader()
- if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.14.1.png',fullPage:true})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.15.0.png',fullPage:true})
  for(const n of ['5','15','30','60'])await pick('趋势时间范围','最近 '+n+' 分钟')
  for(const i of ['CPU 趋势','内存趋势','模拟速度趋势','实体趋势','玩家趋势'])await pick('趋势指标',i)
  await page.getByText('玩家峰值 2 人').waitFor()
@@ -625,6 +626,12 @@ async function test(browser){
  await archive.getByText('地面 + 洞穴',{exact:true}).first().waitFor()
  assert.match(await archive.locator('a[download]').getAttribute('href'),/backup\/1\/a{32}$/)
  assert(await archive.getByRole('button',{name:'恢复'}).first().isDisabled())
+ await archive.getByText('游戏回档',{exact:true}).first().click()
+ await archive.getByText(/地面快照 #0000123/).waitFor()
+ await archive.getByRole('button',{name:'游戏回档'}).click()
+ await page.getByText('提交回档',{exact:true}).waitFor()
+ await page.keyboard.press('Escape')
+ await archive.getByText(/本地备份 ·/).first().click()
  room.phase=''
  await page.getByLabel('刷新',{exact:true}).click()
  await archive.getByText('恢复',{exact:true}).first().click()
@@ -634,6 +641,18 @@ async function test(browser){
  await archive.getByText('立即备份',{exact:true}).click()
  await page.waitForTimeout(250)
  assert.deepEqual(backupTasks,['create'])
+ await archive.getByText('定时备份',{exact:true}).first().click()
+ await pick('备份间隔','每 6 小时')
+ await archive.getByText('保存计划',{exact:true}).click()
+ await archive.getByText('导入与迁移',{exact:true}).click()
+ await pick('来源房间','测试二号')
+ await archive.getByText('复制到当前房间',{exact:true}).click()
+ await page.getByText('复制备份',{exact:true}).click()
+ await archive.getByText('备份记录',{exact:true}).waitFor()
+ await archive.getByText('导入与迁移',{exact:true}).click()
+ await archive.locator('input[type=file]').setInputFiles({name:'world.zip',mimeType:'application/zip',buffer:Buffer.from('fixture')})
+ await archive.getByText('备份记录',{exact:true}).waitFor()
+ assert.deepEqual(backupTasks,['create','schedule','migrate','import'])
  await page.setViewportSize({width:390,height:720})
  await page.waitForTimeout(300)
  assert(await archive.evaluate(e=>e.scrollWidth<=e.clientWidth+1))
@@ -808,7 +827,7 @@ async function test(browser){
      await page.setViewportSize({width,height:width===390?1700:1080})
      await settings.screenshot({path:'dist/proxy-'+width+'.png'})
    }
-   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.14.1.png'})
+   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.15.0.png'})
  }
  await page.setViewportSize({width:390,height:820})
  await proxy.fill('other.test')
@@ -841,7 +860,7 @@ async function test(browser){
  assert(await page.locator('.workshop').first().evaluate(e=>e.scrollWidth<=e.clientWidth+1))
  if(process.env.MOD_PREVIEW){
    await page.waitForTimeout(450)
-   await page.screenshot({path:'dist/mods-0.14.1.png'})
+   await page.screenshot({path:'dist/mods-0.15.0.png'})
  }
  await page.locator('.catalog-open').click()
  await profile.getByText('98.0%',{exact:true}).waitFor()

@@ -36,6 +36,14 @@ fn main() -> io::Result<()> {
     steam::jit::recover(&data()).map_err(io::Error::other)?;
     steam::jit::schedule(data());
     steam::catalog::schedule(data());
+    // Submit timers through the same serialized dispatcher as manual room operations.
+    std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_secs(60));
+        if dst_protocol::stopping() {
+            break;
+        }
+        let _ = dst_protocol::request(b"rooms-save\narchive-tick");
+    });
     let mut cache = String::new();
     let mut last = Instant::now();
     for conn in listener.incoming() {
