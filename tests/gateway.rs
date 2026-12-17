@@ -20,18 +20,126 @@ fn send(path: &str, headers: &str, status: u16, body: &str) -> String {
     } else {
         ("GET", path)
     };
-    write!(
-        s,
-        "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n{body}"
-    )
-    .unwrap();
+    let packet = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n{body}");
+    s.write_all(packet.as_bytes()).unwrap();
     let mut out = String::new();
-    s.read_to_string(&mut out).unwrap();
+    s.read_to_string(&mut out)
+        .unwrap_or_else(|e| panic!("{path} expected {status}, request size {}: {e}", body.len()));
     assert!(
         out.starts_with(&format!("HTTP/1.1 {status} ")),
         "{path} expected {status}: {out}"
     );
     out
+}
+
+// The player socket is disabled until explicitly requested and must never
+// accept fnOS management operations, even with a valid read-only link.
+fn check_lobby(admin: &str, first: bool) {
+    use std::net::TcpStream;
+    let path = "POST /app/dstpanel/api/lobby";
+    let call = |body: &str, status| {
+        send(
+            path,
+            &format!(
+                "{admin}X-DST-Action: lobby\r\nContent-Length: {}\r\n",
+                body.len()
+            ),
+            status,
+            body,
+        )
+    };
+    let address = "127.0.0.1:18977";
+    let player = |verb: &str, key: &str, body: &str, code: u16| {
+        let mut tcp = TcpStream::connect(address).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(12))).unwrap();
+        write!(tcp,"{verb} HTTP/1.1\r\nHost: localhost\r\nX-Trim-Isadmin: true\r\nAuthorization: Bearer {key}\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+        let mut response = String::new();
+        tcp.read_to_string(&mut response).unwrap();
+        assert!(
+            response.starts_with(&format!("HTTP/1.1 {code} ")),
+            "unexpected player response {verb}"
+        );
+        response
+    };
+    let key = |data: String| {
+        let value = data
+            .split_once("\"key\":\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap()
+            .to_owned();
+        assert_eq!(value.len(), 64);
+        assert!(data.contains("\"active\":true"));
+        value
+    };
+    request(path, "", 401);
+    request(
+        path,
+        "X-Trim-Userid: 1001\r\nX-Trim-Isadmin: false\r\nX-DST-Action: lobby\r\n",
+        403,
+    );
+    request(path, admin, 403);
+    request(
+        path,
+        &format!("{admin}X-DST-Action: lobby\r\nSec-Fetch-Site: cross-site\r\n"),
+        403,
+    );
+    // A refused oversized upload need not be sent after the headers.
+    request(
+        path,
+        &format!("{admin}X-DST-Action: lobby\r\nContent-Length: 385\r\n"),
+        400,
+    );
+    call("search\nlocalhost\n1\n0\ninvalid", 409);
+    call("search\nall\n1\n0\n", 409);
+    call("launch", 409);
+    let status = call("status", 200);
+    if first {
+        assert!(status.contains("\"enabled\":false"));
+        assert!(TcpStream::connect(address).is_err());
+        let conflict = std::net::TcpListener::bind(address).unwrap();
+        call("enable", 409);
+        assert!(call("status", 200).contains("\"enabled\":false"));
+        drop(conflict);
+        let old = key(call("enable", 200));
+        let html = player("GET /", "", "", 200);
+        assert!(
+            html.contains("/lobby.js")
+                && html.contains("frame-ancestors 'none'")
+                && !html.contains(&old)
+        );
+        player("GET /lobby.css", "", "", 200);
+        player("GET /lobby.js", "", "", 200);
+        player("GET /app/dstpanel/api/rooms", &old, "", 404);
+        player("POST /search", "", "status", 403);
+        player("POST /search", &old, "disable", 400);
+        let current = key(call("rotate", 200));
+        assert_ne!(old, current);
+        player("POST /search", &old, "search\nall\n1\n0\nA", 403);
+        let public = player(
+            "POST /search",
+            &current,
+            "search\nap-east-1\n1\n0\n松林",
+            200,
+        );
+        assert!(public.contains("\"regions\":[") && !public.contains(&current));
+        assert!(call("search\nap-east-1\n1\n0\n松林", 200).contains("\"pageSize\":20"));
+        assert_eq!(key(call("status", 200)), current);
+        println!("LOBBY_PLAYER_OK");
+    } else {
+        let restored = key(status);
+        player("POST /search", &restored, "status", 400);
+        assert!(call("disable", 200).contains("\"active\":false"));
+        assert!(TcpStream::connect(address).is_err());
+        call("rotate", 409);
+        let fresh = key(call("enable", 200));
+        assert_ne!(fresh, restored);
+        player("POST /search", &restored, "status", 403);
+        call("disable", 200);
+        println!("LOBBY_REVOKE_OK");
+    }
 }
 
 // A dedicated room keeps the existing stop/save assertions for room 2 intact.
@@ -243,6 +351,7 @@ fn main() {
     request("POST /app/dstpanel/api/steam/other", &auth, 404);
     request("POST /app/dstpanel/api/steam/scan", admin, 403);
     let first = request(steam, admin, 200);
+    check_lobby(admin, first.contains("\"installed\":false"));
     if std::path::Path::new("/scan-mock").exists() {
         let scan = "POST /app/dstpanel/api/steam/scan";
         request(scan, &format!("{auth}X-DST-Component: unknown\r\n"), 400);

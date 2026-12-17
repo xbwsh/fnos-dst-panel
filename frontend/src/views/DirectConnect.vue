@@ -2,6 +2,7 @@
 import {computed,ref,onBeforeUnmount} from 'vue'
 import {NButton} from 'naive-ui'
 import {Copy,Check} from '@lucide/vue'
+import {copyText} from '../clipboard'
 
 import {readRoomPassword,type Room} from '../api'
 const props=defineProps<{room:Room}>()
@@ -14,23 +15,6 @@ const copied=ref(''),manual=ref('')
 let timer:number|undefined
 onBeforeUnmount(()=>{disposed=true;clearTimeout(timer)})
 
-// LAN HTTP and embedded desktops may not expose the Clipboard API.
-function copySelection(text:string){
- const input=document.createElement('textarea')
- input.value=text
- input.readOnly=true
- input.className='copy-source'
- const previous=document.activeElement
- document.body.append(input)
- try{
-   input.select()
-   return document.execCommand('copy')
- }catch{return false}
- finally{
-   input.remove()
-   if(previous instanceof HTMLElement)previous.focus({preventScroll:true})
- }
-}
 async function copy(kind:'address'|'command'){
  if(busy.value)return
  clearTimeout(timer)
@@ -47,13 +31,10 @@ async function copy(kind:'address'|'command'){
    }
    text='c_connect('+args.join(', ')+')'
  }
- try{await navigator.clipboard.writeText(text)}
- catch{
-   if(!copySelection(text)){
-     manual.value=text
-     timer=window.setTimeout(()=>manual.value='',30000)
-     return
-   }
+ if(!await copyText(text)){
+   manual.value=text
+   timer=window.setTimeout(()=>manual.value='',30000)
+   return
  }
  copied.value=kind
  timer=window.setTimeout(()=>copied.value='',1800)
@@ -79,7 +60,4 @@ async function copy(kind:'address'|'command'){
 .target{min-width:0;margin-left:auto;justify-content:flex-end}
 code{user-select:all;overflow-wrap:anywhere;font-size:13px;color:var(--accent)}
 .hint{width:100%}
-</style>
-<style>
-.copy-source{position:fixed;left:-9999px;top:0;opacity:0}
 </style>

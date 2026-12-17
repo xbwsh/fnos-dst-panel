@@ -128,7 +128,10 @@ async function ask(action:keyof typeof whole|WorldOp){
 </div>
 <p v-if="room.journalError" role="alert" class="notice">日志或告警记录异常，部分内容可能缺失。请检查应用目录权限和存储空间。</p>
 <div class="room-actions flex gap-2 items-center justify-end flex-wrap mt-4">
-  <RouterLink class="primary mr-auto" :to="'/performance?tab=monitor&room='+room.id">性能详情</RouterLink>
+  <div class="room-links flex gap-4 mr-auto">
+    <RouterLink class="primary" :to="'/performance?tab=monitor&room='+room.id">性能详情</RouterLink>
+    <RouterLink class="primary" :to="{path:'/lobby',query:{name:room.name,port:room.port}}">查大厅</RouterLink>
+  </div>
   <NButton size="small" title="本次启动的实时日志" @click="controls.viewLog(room)">日志</NButton>
   <NButton size="small" title="历次运行的日志与告警" @click="journal='journal'">历史日志</NButton>
   <NButton v-if="masterRunning(room)" size="small" @click="controls.viewMonitor(room)">玩家与资源</NButton>
@@ -162,6 +165,6 @@ async function ask(action:keyof typeof whole|WorldOp){
 .notice{overflow-wrap:anywhere}
 .room-actions a{display:inline-flex;align-items:center;min-height:32px}
 @container (max-width:410px){.world-actions,.world-help{width:100%}}
-@container (max-width:395px){.room-actions a{width:100%}}
+@container (max-width:490px){.room-links{width:100%}}
 @container (max-width:310px){.room-actions :deep(.n-button){padding-inline:8px}}
 </style>

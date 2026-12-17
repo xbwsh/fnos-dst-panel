@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>大厅查询 · 饥荒联机版</title>
+  <link rel="stylesheet" href="/lobby.css">
+  <script defer src="/lobby.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28">
+        <path d="M12 2 5 11h3l-5 7h18l-5-7h3L12 2Zm0 16v4"/>
+      </svg>
+      <h1>饥荒联机版 · 大厅查询</h1>
+      <span>Steam</span>
+    </div>
+  </header>
+  <main class="wrap">
+    <noscript>请启用 JavaScript 后重新打开查询链接。</noscript>
+    <form id="search" autocomplete="off" novalidate>
+      <fieldset id="fields" disabled>
+        <label for="keyword">搜索房间</label>
+        <div class="search-bar">
+          <input id="keyword" type="search" placeholder="输入完整或部分房间名" enterkeyhint="search"
+            spellcheck="false" maxlength="128" required aria-describedby="feedback">
+          <button id="submit" type="submit">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18">
+              <circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>
+            </svg>
+            查询
+          </button>
+        </div>
+        <div class="choices" role="radiogroup" aria-label="大厅区域">
+          <label><input type="radio" name="region" value="all" checked><span>全部区域</span></label>
+          <label><input type="radio" name="region" value="ap-east-1"><span>香港</span></label>
+          <label><input type="radio" name="region" value="ap-southeast-1"><span>新加坡</span></label>
+          <label><input type="radio" name="region" value="us-east-1"><span>美东</span></label>
+          <label><input type="radio" name="region" value="eu-central-1"><span>欧洲中部</span></label>
+        </div>
+      </fieldset>
+      <p>仅查询 Klei 的 Steam 公开大厅。新开的房间可能需要一段时间才能搜到。</p>
+    </form>
+    <div class="notice">
+      <p id="feedback" role="status"></p>
+      <button id="retry" type="button" hidden>重试</button>
+    </div>
+    <section id="results" aria-labelledby="summary" hidden>
+      <div class="heading">
+        <h2 id="summary" tabindex="-1" aria-live="polite"></h2>
+        <button id="refresh" type="button">刷新结果</button>
+      </div>
+      <ul id="regions" aria-label="各区域数据更新时间"></ul>
+      <p id="empty" hidden></p>
+      <div id="rooms"></div>
+      <nav id="pager" aria-label="结果分页" hidden>
+        <button id="previous" type="button">上一页</button>
+        <span id="page"></span>
+        <button id="next" type="button">下一页</button>
+      </nav>
+      <p id="hint">同名房间可能来自不同服务器，请核对区域和端口。能在大厅搜到也可能因网络或版本问题无法加入。</p>
+    </section>
+  </main>
+</body>
+</html>

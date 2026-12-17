@@ -224,8 +224,11 @@ fn serve(mut s: UnixStream) -> io::Result<()> {
     }
     if method == "POST" {
         let rooms = uri == "/app/dstpanel/api/rooms";
+        let lobby = uri == "/app/dstpanel/api/lobby";
         let importing = uri == "/app/dstpanel/api/archive/upload";
-        let action = if rooms || importing {
+        let action = if lobby {
+            "lobby"
+        } else if rooms || importing {
             "rooms"
         } else {
             "steamcmd"
@@ -253,11 +256,16 @@ fn serve(mut s: UnixStream) -> io::Result<()> {
                 ),
             };
         }
-        if rooms {
+        if rooms || lobby {
+            let limit = if lobby {
+                dst_protocol::LOBBY_LIMIT
+            } else {
+                dst_protocol::ROOM_LIMIT
+            };
             let len = header(headers, "Content-Length")
                 .and_then(|n| n.parse::<usize>().ok())
                 .unwrap_or_default();
-            if !(1..=dst_protocol::ROOM_LIMIT).contains(&len)
+            if !(1..=limit).contains(&len)
                 || n - pos > len
                 || header(headers, "Transfer-Encoding").is_some()
             {
@@ -267,7 +275,12 @@ fn serve(mut s: UnixStream) -> io::Result<()> {
                     r#"{"error":"配置长度无效"}"#,
                 );
             }
-            let mut message = b"rooms-save\n".to_vec();
+            let mut message = if lobby {
+                dst_protocol::LOBBY
+            } else {
+                b"rooms-save\n"
+            }
+            .to_vec();
             message.extend_from_slice(&buf[pos..n]);
             let start = message.len();
             message.resize(11 + len, 0);

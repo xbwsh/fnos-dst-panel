@@ -1,5 +1,6 @@
 @import "tailwindcss" source("./");
 @import "./tokens.css";
+.copy-source{position:fixed;left:-9999px;top:0;opacity:0}
 .shell{--bg:#f3f6f3;--card:white;--fg:#163c34;--sub:#637970;--line:#dfe8e2;--accent:#16684c;--warn:#a04820;display:flex;height:100dvh;overflow:clip;font:15px/1.6 system-ui,sans-serif;color:var(--fg);background:var(--bg)}
 .dark{--bg:#101b1b;--card:#192a29;--fg:#eff6f1;--sub:#acbeb8;--line:#314441;--accent:#84d9ae;--warn:#ffb98b;color-scheme:dark}
 aside{background:#102f2c;color:white;display:flex;flex-direction:column;height:100dvh;width:224px;padding:26px 14px;flex:none}

@@ -2,7 +2,7 @@
 import {computed, watch,provide,ref,onMounted} from 'vue'
 import {useStorage,usePreferredDark,useIntervalFn,useDocumentVisibility,useMediaQuery} from '@vueuse/core'
 import {NConfigProvider,NButton,NSelect,darkTheme,type GlobalThemeOverrides} from 'naive-ui'
-import {Menu,X,ListChecks,Archive,ArrowUpRight,CodeXml,Activity,LayoutDashboard,PanelLeft,Puzzle,Network,Package,RefreshCw} from '@lucide/vue'
+import {Menu,X,ListChecks,Archive,ArrowUpRight,CodeXml,Activity,LayoutDashboard,PanelLeft,Puzzle,Network,Package,RefreshCw,Globe} from '@lucide/vue'
 import {usePanel} from './stores/panel'
 import {providePageRefresh,useUnsavedChanges} from './interactions'
 import {useRoute} from 'vue-router'
@@ -23,7 +23,7 @@ const themeOverrides:GlobalThemeOverrides={
   Dialog:{borderRadius:'var(--dst-radius-surface)'},
   Card:{borderRadius:'var(--dst-radius-surface)'}
 }
-const credit='v0.23.0 · 关东'
+const credit='v0.24.0 · 关东'
 const repository='https://github.com/xbwsh/fnos-dst-panel'
 const panel=usePanel()
 const unread=computed(()=>panel.rooms.reduce((n,r)=>n+(r.alertCount??0),0))
@@ -121,6 +121,7 @@ watch(visibility,v=>{if(v==='visible')reload()})
         <LayoutDashboard/> <span>运行概览</span>
         <b v-if="unread" class="nav-alert" aria-hidden="true">{{unread>99?'99+':unread}}</b>
       </RouterLink>
+      <RouterLink to="/lobby" title="大厅查询"><Globe/> <span>大厅查询</span></RouterLink>
       <RouterLink to="/performance" title="性能中心"><Activity/> <span>性能中心</span></RouterLink>
       <RouterLink to="/mods" title="模组管理"><Puzzle/> <span>模组管理</span></RouterLink>
       <RouterLink to="/tasks" title="任务中心 · 模组任务"><ListChecks/> <span>任务中心</span></RouterLink>
@@ -151,9 +152,9 @@ watch(visibility,v=>{if(v==='visible')reload()})
       </div>
     </header>
     <div v-if="panel.error" role="alert" class="refresh-warning">{{ panel.error }} 将自动重试。</div>
-    <div class="page-content" ref="content" :inert="panel.roomsStale && !['/network','/performance'].includes(route.path) && !toolsVisible">
+    <div class="page-content" ref="content" :inert="panel.roomsStale && !['/network','/performance','/lobby'].includes(route.path) && !toolsVisible">
       <div class="management-host" ref="host"></div>
-      <RouterView v-if="!editorVisible && (panel.management || route.path==='/network' || route.path==='/performance')"/>
+      <RouterView v-if="!editorVisible && (panel.management || ['/network','/performance','/lobby'].includes(route.path))"/>
       <p v-else-if="!panel.error && !panel.management" role="status">正在连接管理服务…</p>
     </div>
   </main>

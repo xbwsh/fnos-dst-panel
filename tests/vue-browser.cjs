@@ -336,7 +336,7 @@ async function test(browser,scenario){
  await page.setViewportSize({width:1024,height:1366})
  await checkNarrowHeader()
  await openDrawer()
- assert.equal(await drawer.locator('nav a').count(),7)
+ assert.equal(await drawer.locator('nav a').count(),8)
  assert(await drawer.locator('nav a span').evaluateAll(labels=>labels.every(el=>el.offsetWidth>0&&getComputedStyle(el).opacity==='1')))
  assert.equal(await drawer.evaluate(el=>el.getAnimations({subtree:true}).length),0)
  assert(await project.isVisible())
@@ -795,7 +795,7 @@ async function test(browser,scenario){
    await sent
  }
  await page.locator('#jitPanel .settings summary').click()
- assert.equal(await page.locator('nav a').count(),7)
+ assert.equal(await page.locator('nav a').count(),8)
  await click('性能中心')
  await page.getByText('示例处理器').waitFor()
  assert.deepEqual(await page.locator('.sections a').allTextContents(),['设备信息','实时监控'])
@@ -1509,7 +1509,7 @@ async function test(browser,scenario){
  console.log('Vue gateway CSP, navigation, edit, tools, token, mobile OK')
 }
 chromium.launch({channel:process.env.BROWSER_CHANNEL||'msedge'}).then(async b=>{try{
-  const cases=['archives','mods','controls','navigation','shards','main']
+  const cases=['archives','mods','controls','navigation','shards','lobby','main']
   const selected=process.argv.slice(2)
   for(const scenario of selected.length?selected:cases){
     assert(cases.includes(scenario))

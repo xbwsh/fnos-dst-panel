@@ -134,17 +134,19 @@ export async function readDevice(signal:AbortSignal):Promise<Device>{
 export type WorldOp='start-master'|'restart-master'|'stop-master'|'start-caves'|'restart-caves'|'stop-caves'|'force-caves'
 export type Operation='start'|'restart'|'stop'|'force'|'history'|'lua-test'|WorldOp|'journal'|'alerts'|`journal:${string}`|`alerts:${string}`|`ack:${string}`
 export type WorldPreview={draftId:number;worldM:string;worldC:string;count:number;locked:boolean}
-export async function postRoom(body:string){
-  const response=await panelFetch('/app/dstpanel/api/rooms',{
+async function postAction(action:'rooms'|'lobby',body:string,timeout:number){
+  const response=await panelFetch('/app/dstpanel/api/'+action,{
     method:'POST',credentials:'same-origin',redirect:'manual',cache:'no-store',
-    headers:{'X-DST-Action':'rooms','Content-Type':'text/plain;charset=UTF-8'},
-    body,signal:AbortSignal.timeout(12000)
+    headers:{'X-DST-Action':action,'Content-Type':'text/plain;charset=UTF-8'},
+    body,signal:AbortSignal.timeout(timeout)
   })
   if(!response.headers.get('content-type')?.includes('application/json'))throw Error('管理服务暂不可用，请稍后重试')
   const result=await response.json()
   if(!response.ok||result.error)throw Error(result.error||'请求失败，请刷新重试')
   return result
 }
+export const postRoom=(body:string)=>postAction('rooms',body,12000)
+export const postLobby=(body:string)=>postAction('lobby',body,18000)
 export async function readRoomPassword(room:Room):Promise<string>{
   const {password}=await postRoom(['password',room.id,room.rev].join('\n'))
   if(typeof password!=='string'||!password||/[\r\n]/.test(password))throw Error('无法读取房间密码，请刷新后重试')

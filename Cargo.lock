@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "dst-daemon"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "dst-dst",
  "dst-protocol",
@@ -171,24 +171,26 @@ dependencies = [
  "libc",
  "mlua",
  "reqwest",
+ "serde",
+ "serde_json",
  "tar",
  "zip",
 ]
 
 [[package]]
 name = "dst-dst"
-version = "0.23.0"
+version = "0.24.0"
 
 [[package]]
 name = "dst-panel"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "dst-protocol",
 ]
 
 [[package]]
 name = "dst-protocol"
-version = "0.23.0"
+version = "0.24.0"
 
 [[package]]
 name = "either"

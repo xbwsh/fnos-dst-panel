@@ -38,13 +38,17 @@ pub fn snapshot() -> io::Result<String> {
     request(b"snapshot/1\n")
 }
 pub const ROOM_LIMIT: usize = 32768;
+pub const LOBBY_LIMIT: usize = 384;
+pub const LOBBY: &[u8; 11] = b"lobby-call\n";
 pub fn request(message: &[u8]) -> io::Result<String> {
+    let lobby = message.starts_with(LOBBY);
     assert!(
         matches!(message.len(), 11 | 75)
             || (message.starts_with(b"rooms-save\n") && message.len() <= ROOM_LIMIT + 11)
+            || (lobby && message.len() <= LOBBY_LIMIT + 11)
     );
     let mut stream = UnixStream::connect(socket())?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(if lobby { 14 } else { 5 })))?;
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
     stream.write_all(message)?;
     stream.shutdown(std::net::Shutdown::Write)?;

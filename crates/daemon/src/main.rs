@@ -1,3 +1,4 @@
+mod lobby;
 mod network;
 mod rooms;
 mod steam;
@@ -37,6 +38,7 @@ fn main() -> io::Result<()> {
     steam::jit::schedule(data());
     steam::catalog::schedule(data());
     steam::workshop::queue::initialize(&data());
+    lobby::restore();
     // Submit timers through the same serialized dispatcher as manual room operations.
     std::thread::spawn(|| loop {
         std::thread::sleep(Duration::from_secs(60));
@@ -57,7 +59,11 @@ fn main() -> io::Result<()> {
         if s.read_exact(&mut req).is_err() {
             continue;
         }
-        if matches!(&req, b"rooms-save\n" | b"rooms-list\n" | b"queue-pump\n") {
+        if &req == dst_protocol::LOBBY {
+            // A cold lobby cache can require several seconds of network I/O.
+            // Never block the room supervisor, Steam jobs or snapshot polls.
+            lobby::dispatch(s);
+        } else if matches!(&req, b"rooms-save\n" | b"rooms-list\n" | b"queue-pump\n") {
             let mut body = String::new();
             if &req == b"rooms-save\n"
                 && ((&mut s)

@@ -3,6 +3,7 @@ import {createPinia} from 'pinia'
 import {createRouter,createWebHashHistory} from 'vue-router'
 import App from './App.vue'
 import Overview from './views/Overview.vue'
+import Lobby from './views/Lobby.vue'
 import Performance from './views/Performance.vue'
 import Network from './views/Network.vue'
 import Tasks from './views/Tasks.vue'
@@ -14,6 +15,7 @@ const router=createRouter({
   history:createWebHashHistory(),
   routes:[
     {path:'/',component:Overview,meta:{title:'运行概览'}},
+    {path:'/lobby',component:Lobby,meta:{title:'大厅查询'}},
     {path:'/performance',component:Performance,meta:{title:'性能中心'}},
     {path:'/tasks',component:Tasks,meta:{title:'任务中心'}},
     {path:'/archives',component:Archives,meta:{title:'存档管理'}},
