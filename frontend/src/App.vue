@@ -22,7 +22,7 @@ const themeOverrides:GlobalThemeOverrides={
   Dialog:{borderRadius:'var(--dst-radius-surface)'},
   Card:{borderRadius:'var(--dst-radius-surface)'}
 }
-const credit='v0.20.1 · 关东'
+const credit='v0.20.2 · 关东'
 const repository='https://github.com/xbwsh/fnos-dst-panel'
 const panel=usePanel()
 const route=useRoute()
@@ -145,10 +145,7 @@ watch(visibility,v=>{if(v==='visible')reload()})
     <div v-if="panel.error" role="alert" class="refresh-warning">{{ panel.error }} 将自动重试。</div>
     <div class="page-content" ref="content" :inert="panel.roomsStale && route.path!=='/network' && !toolsVisible">
       <div class="management-host" ref="host"></div>
-      <template v-if="!editorVisible && (panel.management || route.path==='/network' || (panel.device && route.path==='/performance'))">
-        <RouterView/>
-        <footer v-if="!panel.error">{{ toolsVisible?'本地状态刷新于':'最近更新' }} {{ panel.updated }}　·　{{ toolsVisible?'点击「检查全部更新」查询上游版本':'每 5 秒刷新' }}</footer>
-      </template>
+      <RouterView v-if="!editorVisible && (panel.management || route.path==='/network' || (panel.device && route.path==='/performance'))"/>
       <p v-else-if="!panel.error && !panel.management" role="status">正在连接管理服务…</p>
     </div>
   </main>
