@@ -232,6 +232,24 @@ pub(super) fn save(
     }
     Ok(())
 }
+pub(super) fn references(root: &Path) -> Result<BTreeSet<String>> {
+    let mut used = BTreeSet::new();
+    for i in 1..=LIMIT {
+        let cfg = room(root, i).join("config");
+        if cfg.is_symlink() {
+            return Err(IO);
+        }
+        for shard in ["Master", "Caves"] {
+            if cfg.join(format!(".mods-{shard}")).is_symlink() {
+                return Err(IO);
+            }
+            let ids = list(&cfg, shard)?;
+            check(&cfg, shard, &ids)?;
+            used.extend(ids);
+        }
+    }
+    Ok(used)
+}
 pub(super) fn action(root: &Path, op: &str) -> Result<()> {
     let base = root.parent().ok_or(IO)?;
     let (kind, id) = op.split_once('\n').ok_or("缺少模组编号")?;
@@ -243,16 +261,8 @@ pub(super) fn action(root: &Path, op: &str) -> Result<()> {
         "add" => workshop::start(base, id, false),
         "update" => workshop::start(base, id, true),
         "remove" => {
-            for i in 1..=LIMIT {
-                let cfg = room(root, i).join("config");
-                if cfg.is_symlink() {
-                    return Err(IO);
-                }
-                for shard in ["Master", "Caves"] {
-                    if list(&cfg, shard)?.iter().any(|v| v == id) {
-                        return Err("仍有房间引用该模组，请先在房间设置中停用并保存");
-                    }
-                }
+            if references(root)?.contains(id) {
+                return Err("仍有房间引用该模组，请先在房间设置中停用并保存");
             }
             workshop::remove(base, id)
         }

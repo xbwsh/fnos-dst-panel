@@ -24,12 +24,18 @@ export interface Benchmark {
   wait:number
   result:null|{single:number;multi:number;workers:number;writeUs:number|null;readUs:number|null;at:number}
 }
+export interface RemovalEntry {
+  id:string;manifest:string;name:string
+  state:'pending'|'done'|'skipped'|'failed'|'cancelled'
+  message:string
+}
 export interface ModTask {
-  key:string;id:string;mode:'add'|'update'|'repair';name?:string
+  key:string;id:string;mode:'add'|'update'|'repair'|'remove';name?:string
   state:'queued'|'checking'|'waiting'|'blocked'|'ready'|'running'|'failed'|'cancelled'|'done'
   message:string;created:number;changed:number;approval?:string;direct?:boolean
   dependencies?:{id:string;name:string;installed:boolean}[]
   reservedIds?:string[]
+  entries?:RemovalEntry[]
 }
 export interface RoomIssue {
   id:number

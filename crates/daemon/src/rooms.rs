@@ -262,6 +262,15 @@ fn recover(root: &Path) -> Result<Blocked> {
     }
     Ok(blocked)
 }
+// A queue tick bypasses handle(). Recover and inspect both shards again on
+// the same dispatcher as room edits, immediately before a library mutation.
+pub(crate) fn workshop_references(base: &Path) -> Result<std::collections::BTreeSet<String>> {
+    let root = base.join("rooms");
+    if !recover(&root)?.is_empty() {
+        return Err("部分房间尚未恢复，无法核对模组引用");
+    }
+    mods::references(&root)
+}
 fn recover_slot(root: &Path, id: u16) -> Result<()> {
     let p = room(root, id);
     let dest = discarded(root, id);
@@ -767,7 +776,10 @@ fn guard_recovery(root: &Path, blocked: &Blocked, input: &str) -> Result<()> {
     let mut fields = input.split('\n');
     let op = fields.next().unwrap_or_default();
     let target = fields.next().unwrap_or_default();
-    if op == "global" || (op == "workshop" && target == "remove") {
+    if op == "global"
+        || (op == "workshop" && target == "remove")
+        || input.starts_with("tasks\nsubmit\nremove\n")
+    {
         return Err("部分房间尚未恢复，暂时无法核对共享配置，请先处理异常房间");
     }
     if !matches!(op, "archive" | "password" | "delete" | "runtime") {
@@ -846,6 +858,12 @@ fn handle(root: &Path, body: Option<&str>) -> ActionResult<String> {
             return Ok(crate::steam::catalog::request(base, op)?);
         }
         if let Some(op) = input.strip_prefix("tasks\n") {
+            if let Some(targets) = op.strip_prefix("submit\nremove\n") {
+                let used = mods::references(root)?;
+                return Ok(crate::steam::workshop::queue::submit_removal(
+                    base, targets, &used,
+                )?);
+            }
             if let Some(key) = op.strip_prefix("inspect\n") {
                 return Ok(crate::steam::workshop::queue::inspect(base, key)?);
             }

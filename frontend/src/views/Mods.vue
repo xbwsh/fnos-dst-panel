@@ -3,12 +3,13 @@ import {panelFetch} from '../gateway'
 import {computed,inject,ref,onBeforeUnmount,watch,nextTick} from 'vue'
 import {useElementSize} from '@vueuse/core'
 import {fetchCatalog,type Preview} from '../management/catalog'
-import {activeTask,confirmTask,sendTask,stateText} from '../management/tasks'
-import {removalBlock,useRemovals,type Removal} from '../management/removals'
+import {activeTask,confirmTask,sendTask,modTaskLabel,targetsMod} from '../management/tasks'
+import {useRemovals,type Removal} from '../management/removals'
 import {usePageRefresh} from '../interactions'
 import type {ModTask} from '../api'
 import ModTransfer from './ModTransfer.vue'
 import ModDetail from './ModDetail.vue'
+import RemovalReport from './RemovalReport.vue'
 import {useRoute,useRouter} from 'vue-router'
 import {closure,usage,planChange} from '../management/library'
 import {NCheckbox,NTabs,NTab,NSelect,NButton,NInput,NDropdown} from 'naive-ui'
@@ -19,7 +20,6 @@ import {postRoom,type Workshop} from '../api'
 
 const controls=inject(controlsKey)!
 const panel=usePanel()
-const removals=useRemovals()
 const router=useRouter()
 const draftRoom=controls.modDraft()
 const draft=!!draftRoom
@@ -65,7 +65,7 @@ const job=computed(()=>{
   return current
 })
 const queueFault=computed(()=>library.value.queueError)
-const locked=computed(()=>busy.value||removals.running)
+const locked=computed(()=>busy.value||submitting.value)
 interface Remote {id:string,name:string,author:string,description:string,image:string,manifest:string,bytes:number,updated:number,legacy:boolean}
 const sort=ref('trend'),term=ref(''),query=ref(''),results=ref<Remote[]>([]),page=ref(0),pages=ref(0)
 const checking=ref(false),loading=ref(false),updating=ref(false)
@@ -208,6 +208,11 @@ async function scan(){
 }
 const notice=ref('')
 const label=(id:string)=>library.value.items.find(m=>m.id===id)?.name||metadata.value[id]?.name||records.value[id]?.name||id
+const {submitting,submit,retryRows,retryLabel,removalBlock}=useRemovals(error,notice,label)
+const taskLink=ref<HTMLElement>()
+watch(()=>submitting.value&&!!notice.value,visible=>{
+  if(visible)taskLink.value?.scrollIntoView({block:'nearest'})
+},{flush:'post'})
 const currentRoom=computed(()=>panel.rooms.find(r=>r.id===roomId.value))
 watch(currentRoom,room=>{
   if(!draft&&!room)roomId.value=panel.rooms[0]?.id
@@ -253,13 +258,16 @@ function taskBlock(id:string,repair:boolean){
 const upgrades=computed(()=>selected.value.filter(m=>m.flags.updates&&!taskBlock(m.id,false)).map(m=>m.id))
 const repairs=computed(()=>selectedIds.value.filter(id=>!taskBlock(id,true)))
 function removal(id:string):Removal{
-  const item=inventory.value.find(m=>m.id===id)
-  return {id,name:label(id),manifest:item?.manifest,
-    reason:item?removalBlock(library.value,id,item.used):'已不在模组库中'}
+  return {id,name:label(id),manifest:index.value.get(id)?.manifest,reason:removalBlock(id)}
 }
 const candidates=computed(()=>selectedIds.value.map(removal))
 const removable=computed(()=>candidates.value.filter(row=>!row.reason))
-const retryable=computed(()=>removals.failed.map(row=>removal(row.id)).filter(row=>!row.reason))
+const dismissed=ref('')
+const latestRemoval=computed(()=>{
+  const task=(library.value.tasks??[]).filter(t=>t.mode==='remove').at(-1)
+  if(!task||task.key===dismissed.value||tab.value!=='library'&&!activeTask(task))return
+  return task
+})
 const libraryEl=ref<HTMLElement>()
 const bulkEl=ref<HTMLElement>()
 const {width}=useElementSize(libraryEl)
@@ -322,20 +330,11 @@ async function changeMods(enable:boolean){
     await router.push('/')
   }catch(e){error.value=(e as Error).message}
 }
-async function removeMods(selection:Removal[],single=false){
-  const ids=selection.filter(m=>!m.reason).map(m=>m.id)
-  if(working.value||!ids.length)return
-  const skipped=selection.filter(m=>m.reason)
-  const message=['将删除本地文件，使用时需重新下载。',describe(ids)]
-  const dependents=library.value.items.filter(m=>!ids.includes(m.id)&&m.requires?.some(id=>ids.includes(id)))
-  if(dependents.length)message.push('以下模组依赖这些文件，移除后再启用时需要补齐前置。\n'+describe(dependents.map(m=>m.id)))
-  if(skipped.length)message.push('跳过 '+skipped.length+' 个模组',...skipped.map(m=>m.name+' · '+m.reason))
-  if(ids.length>1)message.push('可切换页面。移除完成前请保持面板窗口打开。')
-  const title=single?'移除模组 '+ids[0]:'移除 '+ids.length+' 个模组'
-  if(!await controls.requestConfirm(title,message.join('\n'),single?'移除':'确认移除','error')||gone||working.value)return
-  error.value=notice.value=''
-  picked.value.clear()
-  await removals.start(selection,controls.modDraft)
+async function removeMods(selection:Removal[],single=false,original?:ModTask){
+  if(working.value)return
+  if(await submit(selection,single,original)){
+    for(const row of selection)picked.value.delete(row.id)
+  }
 }
 // Attach the whole queue to the selected mod, including its prerequisites.
 const visibleIds=computed(()=>new Set((tab.value==='library'?rows.value:page.value&&expanded.value?results.value:[]).map(m=>m.id)))
@@ -357,7 +356,7 @@ const transfer=computed(()=>{
   }
 })
 const tasks=computed(()=>(library.value.tasks||[]).filter(activeTask))
-const queued=(id:string)=>tasks.value.find(t=>t.id===id)
+const queued=(id:string)=>tasks.value.find(t=>targetsMod(t,id))
 const awaiting=computed(()=>tasks.value.filter(t=>t.state==='waiting').length)
 const promptIds=new Set<string>()
 let prompting=false
@@ -386,7 +385,7 @@ async function enqueue(ids:string[],mode:'add'|'repair'|'update'){
   notice.value='已提交 '+jobs.length+' 项后台任务，可离开页面。'
   await panel.refresh()
   if(gone)return
-  const first=response.workshop?.tasks?.find((t:ModTask)=>t.id===jobs[0]&&activeTask(t))
+  const first=response.workshop?.tasks?.find((t:ModTask)=>targetsMod(t,jobs[0])&&activeTask(t))
   if(first?.state==='waiting')await showConfirmation()
 }
 async function update(ids:string[],repair=false){
@@ -430,7 +429,7 @@ function parseId(raw:string){
   return /^[1-9]\d{0,19}$/.test(id)?id:''
 }
 async function run(action:'add'|'repair'|'cancel',value:string){
-  if(busy.value||action!=='cancel'&&removals.running)return
+  if(busy.value||action!=='cancel'&&submitting.value)return
   error.value=''
   busy.value=true
   try{
@@ -458,9 +457,9 @@ async function run(action:'add'|'repair'|'cancel',value:string){
     <NTab name="workshop">创意工坊</NTab>
     <NTab name="library">模组库 · {{library.items.length}}</NTab>
   </NTabs>
-  <div class="task-link">
+  <div class="task-link" ref="taskLink">
     <small v-if="queueFault" role="alert" class="notice">{{queueFault}}</small>
-    <small v-else>{{tasks.length?'后台任务 '+tasks.length+' 项'+(awaiting?' · '+awaiting+' 项待确认':''):'下载与更新会在后台继续执行'}}</small>
+    <small v-else>{{tasks.length?'后台任务 '+tasks.length+' 项'+(awaiting?' · '+awaiting+' 项待确认':''):'下载、更新与移除会在后台继续执行'}}</small>
     <RouterLink to="/tasks">任务中心 →</RouterLink>
   </div>
   <ModDetail v-if="detailId" :key="detailId" :id="detailId" :name="localDetail?.name||remoteDetail?.name||'工坊模组 '+detailId"
@@ -473,26 +472,11 @@ async function run(action:'add'|'repair'|'cancel',value:string){
     <p v-if="error" role="alert" class="warn">{{error}}</p>
     <p v-if="keyError" role="alert" class="warn">{{keyError}}</p>
   </div>
-  <section v-if="removals.entries.length" class="removal-report" aria-label="模组移除结果">
-    <div class="removal-line">
-      <strong v-if="removals.running" role="status">正在移除 · 已处理 {{removals.done+removals.skipped+removals.failed.length}} / {{removals.entries.length}} {{removals.current?.name}}</strong>
-      <strong v-else role="status">已移除 {{removals.done}} 个模组</strong>
-      <span v-if="removals.skipped">已跳过 {{removals.skipped}} 项</span>
-      <span v-if="removals.failed.length" class="warn">失败 {{removals.failed.length}} 项</span>
-      <small v-if="removals.running">可切换页面，请保持窗口打开。</small>
-      <template v-else>
-        <NButton v-if="removals.failed.length" size="small" :disabled="working||!retryable.length" @click="removeMods(retryable)">重试失败项 · {{retryable.length}}</NButton>
-        <NButton size="small" quaternary @click="removals.entries=[]">收起记录</NButton>
-      </template>
-    </div>
-    <details>
-      <summary>查看移除明细</summary>
-      <ul>
-        <li v-for="row in removals.entries" :key="row.id" :class="{warn:row.state==='失败'}">
-          {{row.name}}（{{row.id}}） · {{row.state}}{{row.reason?' · '+row.reason:''}}
-        </li>
-      </ul>
-    </details>
+  <section v-if="latestRemoval" class="removal-summary" aria-label="模组移除结果">
+    <RemovalReport :key="latestRemoval.key" :task="latestRemoval">
+      <NButton v-if="retryLabel(latestRemoval)" size="small" :disabled="working" @click="removeMods(retryRows(latestRemoval),false,latestRemoval)">{{retryLabel(latestRemoval)}}</NButton>
+      <NButton size="small" quaternary @click="dismissed=latestRemoval.key">收起记录</NButton>
+    </RemovalReport>
   </section>
   <article ref="catalogTop" v-show="tab==='workshop'" class="workshop">
     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -527,7 +511,7 @@ async function run(action:'add'|'repair'|'cancel',value:string){
             <p :title="m.description">{{m.description}}</p>
             <div class="flex items-center justify-between gap-2">
               <small>{{size(m.bytes)}} · {{new Date(m.updated*1000).toLocaleDateString()}}</small>
-              <NButton size="small" :loading="queued(m.id)?.state==='checking'" :disabled="!!queueFault||locked||updating||!!queued(m.id)||installed(m.id)||m.legacy||!library.steam" @click="run('add',m.id)">{{queued(m.id)?stateText[queued(m.id)!.state]:installed(m.id)?'已下载':m.legacy?'旧版暂不支持':'下载'}}</NButton>
+              <NButton size="small" :loading="queued(m.id)?.state==='checking'" :disabled="!!queueFault||locked||updating||!!queued(m.id)||installed(m.id)||m.legacy||!library.steam" @click="run('add',m.id)">{{queued(m.id)?modTaskLabel(queued(m.id)!):installed(m.id)?'已下载':m.legacy?'旧版暂不支持':'下载'}}</NButton>
             </div>
           </template>
         </section>
@@ -602,11 +586,11 @@ async function run(action:'add'|'repair'|'cancel',value:string){
         <small v-if="item.state?.legacy" class="warn">旧配置 · {{item.state.legacy}}</small>
         <small>{{item.references.length?'已引用 · '+item.references.join('、'):item.used?'草稿已勾选':'未被房间引用'}}</small>
       </div>
-      <small class="mod-status">{{queued(item.id)?stateText[queued(item.id)!.state]:status(item)}}</small>
+      <small class="mod-status">{{queued(item.id)?modTaskLabel(queued(item.id)!):status(item)}}</small>
       <div class="mod-actions">
         <NButton v-if="(item.ready||item.requiresError)&&!clientOnly(item.id)" class="check-requires" size="small" :loading="queued(item.id)?.state==='checking'" :disabled="working||!!taskBlock(item.id,true)" :title="taskBlock(item.id,true)" @click="run('repair',item.id)">检查前置</NButton>
         <NButton v-if="!clientOnly(item.id)" size="small" :disabled="working||!!taskBlock(item.id,false)" :title="taskBlock(item.id,false)" @click="update([item.id])">{{status(item)==='可更新'?'更新':'重新下载'}}</NButton>
-        <NButton size="small" :disabled="working||!!removalBlock(library,item.id,item.used)" :title="removalBlock(library,item.id,item.used)" @click="removeMods([removal(item.id)],true)">移除</NButton>
+        <NButton size="small" :disabled="working||!!removalBlock(item.id)" :title="removalBlock(item.id)" @click="removeMods([removal(item.id)],true)">移除</NButton>
       </div>
       <ModTransfer v-if="transfer&&owner===item.id" v-bind="transfer"/>
     </div>
@@ -672,11 +656,7 @@ a svg{display:inline}
 .catalog section{display:grid;grid-template-columns:auto 1fr;gap:12px;align-items:center;padding:16px;border:1px solid var(--line);border-radius:var(--dst-radius-group)}
 .mod-tabs{margin-bottom:18px}
 .feedback{margin-bottom:16px;display:grid;gap:8px}
-.removal-report{margin-bottom:16px;padding:12px 14px;border:1px solid var(--line);border-radius:var(--dst-radius-group);background:var(--card);overflow-wrap:anywhere}
-.removal-line{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:14px}
-.removal-line strong{margin-right:auto;color:var(--accent)}
-.removal-report summary{color:var(--accent);cursor:pointer}
-.removal-report ul{max-height:32dvh;overflow:auto;overscroll-behavior:contain;line-height:1.9}
+.removal-summary{margin-bottom:16px;padding:12px 14px;border:1px solid var(--line);border-radius:var(--dst-radius-group);background:var(--card)}
 .catalog section.downloading{border-color:color-mix(in srgb,var(--accent) 55%,var(--line));background:color-mix(in srgb,var(--accent) 4%,var(--card))}
 .catalog .transfer{align-self:stretch;align-content:center;min-height:109px}
 .catalog-open{grid-column:1/-1;display:flex;align-items:center;gap:12px}

@@ -181,12 +181,15 @@ fn items(root: &Path) -> Vec<String> {
     ids.sort();
     ids
 }
-fn meta(item: &Path) -> String {
+fn summary_text(item: &Path) -> String {
     let p = item.join("summary.tsv");
     if !regular(&p) || fs::metadata(&p).map_or(true, |m| m.len() > 4096) {
         return String::new();
     }
-    let raw = fs::read_to_string(p).unwrap_or_default();
+    fs::read_to_string(p).unwrap_or_default()
+}
+fn meta(item: &Path) -> String {
+    let raw = summary_text(item);
     let fields: Vec<_> = raw.split('\t').collect();
     let [name, author, version, bytes, added] = fields.as_slice() else {
         return String::new();
@@ -361,6 +364,11 @@ pub fn remove(root: &Path, id: &str) -> R<()> {
     if queue::reserved(id) {
         return Err("请先在任务中心取消该模组的任务");
     }
+    remove_from_library(root, id)
+}
+// Queue callers already own LIST and have checked all other reservations.
+// Never re-enter queue::before_direct or queue::reserved from here.
+fn remove_from_library(root: &Path, id: &str) -> R<()> {
     if !valid(id) {
         return Err("模组编号无效");
     }

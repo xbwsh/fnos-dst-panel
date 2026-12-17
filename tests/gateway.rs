@@ -527,7 +527,7 @@ mkdir -p "$w/content/322330/$7"
 echo 'name = "Workshop Test"' > "$w/content/322330/$7/modinfo.lua"
 echo 'configuration_options={{name="toggle",default=false,options={{description="off",data=false},{description="on",data=true}}}}' >> "$w/content/322330/$7/modinfo.lua"
 if test "$7" = 789; then echo 'client_only_mod = true; -- HUD' >> "$w/content/322330/$7/modinfo.lua"; fi
-echo '"AppWorkshop" { "appid" "322330" "WorkshopItemsInstalled" { "123" { "manifest" "123" "size" "321" } "789" { "manifest" "789" "size" "321" } } }' > "$w/appworkshop_322330.acf"
+echo '"AppWorkshop" { "appid" "322330" "WorkshopItemsInstalled" { "123" { "manifest" "123" "size" "321" } "321" { "manifest" "321" "size" "321" } "789" { "manifest" "789" "size" "321" } } }' > "$w/appworkshop_322330.acf"
 echo "Success. Downloaded item $7 to mock"
 "#).unwrap();
         let wait_mod = |stage: &str| {
@@ -570,6 +570,36 @@ echo "Success. Downloaded item $7 to mock"
         // The browser closes after submitting. Only the daemon is allowed to advance the queue.
         if std::path::Path::new("/browse-fixture").exists() {
             let journal = base.join("workshop-tasks-v1.json");
+            fn task_key(data: &str) -> &str {
+                let key = data
+                    .split_once(r#""key":""#)
+                    .unwrap()
+                    .1
+                    .split('"')
+                    .next()
+                    .unwrap();
+                assert!(!key.is_empty());
+                key
+            }
+            let removal_history = |key: &str| {
+                let snapshot = request(rooms, admin, 200);
+                let history = snapshot.split_once(r#""tasks":["#).unwrap().1;
+                assert!(history.contains(&format!(r#""key":"{key}""#)));
+                assert!(history.contains(r#""mode":"remove""#));
+                assert!(history.contains(r#""entries":["#));
+                assert_eq!(history.matches(r#""state":"done""#).count(), 3);
+                for id in ["123", "321"] {
+                    assert!(history.contains(&format!(r#""manifest":"{id}""#)));
+                }
+            };
+            // The second invocation runs after an actual app stop and restart.
+            if first.contains(r#""installed":true"#) {
+                let persisted = std::fs::read_to_string(&journal).unwrap();
+                let key = task_key(&persisted);
+                removal_history(key);
+                store(&format!("tasks\nclear\n{key}"), 200);
+                println!("REMOVE_HISTORY_RESTORED_OK");
+            }
             let wait_background = |marker: &str, n: usize| {
                 let mut data = String::new();
                 for _ in 0..160 {
@@ -600,8 +630,30 @@ echo "Success. Downloaded item $7 to mock"
                 "{history}"
             );
             store("tasks\nclear", 200);
-            store("workshop\nremove\n123", 200);
             println!("BACKGROUND_QUEUE_OK");
+
+            store("workshop\nadd\n321", 200);
+            wait_mod("done");
+            // One stale version rejects the entire submission, including the valid first item.
+            store("tasks\nsubmit\nremove\n123:123,321:999", 409);
+            assert_eq!(std::fs::read_to_string(&journal).unwrap(), "[]");
+            for id in ["123", "321"] {
+                assert!(base.join("workshop").join(id).is_dir());
+            }
+            let receipt = store("tasks\nsubmit\nremove\n123:123,321:321", 200);
+            assert!(receipt.contains(r#""accepted":true"#));
+            let key = task_key(&receipt);
+            // The submit socket is closed. Observe only the file, never the
+            // HTTP API, until both entries and the parent job have finished.
+            let completed = wait_background(r#""state":"done""#, 3);
+            assert!(completed.contains(&format!(r#""key":"{key}""#)));
+            for id in ["123", "321"] {
+                assert!(!base.join("workshop").join(id).exists());
+            }
+            removal_history(key);
+            // Legacy retries must never replay a destructive operation.
+            store(&format!("tasks\nretry\n{key}"), 409);
+            println!("BACKGROUND_REMOVE_OK");
         }
         std::fs::write(&script, backup).unwrap();
         println!("WORKSHOP_OK");

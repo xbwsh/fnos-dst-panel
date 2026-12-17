@@ -1,6 +1,8 @@
 //! All queue transitions run on the daemon dispatcher. SteamCMD still has a single owner.
 use super::*;
+mod removal;
 use json::{object, JsonValue as J};
+pub use removal::submit_removal;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::OpenOptionsExt;
 type Plans = BTreeMap<String, dependencies::Plan>;
@@ -122,13 +124,18 @@ fn read_queue(root: &Path) -> R<Vec<J>> {
             || key.len() > 64
             || !keys.insert(key.to_owned())
             || !valid(row["id"].as_str().unwrap_or(""))
-            || !matches!(row["mode"].as_str(), Some("add" | "repair" | "update"))
+            || !matches!(
+                row["mode"].as_str(),
+                Some("add" | "repair" | "update" | "remove")
+            )
             || !(active(&row)
                 || matches!(row["state"].as_str(), Some("done" | "failed" | "cancelled")))
         {
             return Err(IO);
         }
-        if row["state"] == "running" {
+        if row["mode"] == "remove" {
+            removal::recover(&mut row)?;
+        } else if row["state"] == "running" {
             status(&mut row, "failed", "服务上次中断，请核对模组库后重试")
         } else if active(&row) {
             forget(&mut row);
@@ -223,11 +230,15 @@ pub(super) fn before_direct(root: &Path) -> R<()> {
     Ok(())
 }
 pub fn reserved(id: &str) -> bool {
-    LIST.lock()
-        .unwrap()
-        .rows
-        .iter()
-        .any(|r| active(r) && (r["id"] == id || r["dependencies"].members().any(|d| d["id"] == id)))
+    LIST.lock().unwrap().rows.iter().any(|r| reserves(r, id))
+}
+fn reserves(r: &J, id: &str) -> bool {
+    active(r)
+        && if r["mode"] == "remove" {
+            removal::pending(r).any(|target| target == id)
+        } else {
+            r["id"] == id || r["dependencies"].members().any(|d| d["id"] == id)
+        }
 }
 pub fn inspect(root: &Path, key: &str) -> R<String> {
     let mut queue = LIST.lock().unwrap();
@@ -254,7 +265,12 @@ fn summary(row: &J) -> J {
         copy.remove(field);
     }
     // Match reserved() without exposing plans or sending the full dependency metadata.
-    if active(row) && !row["dependencies"].is_empty() {
+    if row["mode"] == "remove" {
+        copy["reservedIds"] = removal::pending(row).collect::<Vec<_>>().into();
+        for entry in copy["entries"].members_mut() {
+            entry.remove("identity");
+        }
+    } else if active(row) && !row["dependencies"].is_empty() {
         copy["reservedIds"] = row["dependencies"]
             .members()
             .filter_map(|d| d["id"].as_str())
@@ -550,6 +566,9 @@ impl Queue {
                 }
             }
         }
+        if self.rows[index]["mode"] == "remove" {
+            return removal::step(self, root, index);
+        }
         let v = &mut self.rows[index];
         if v["state"] == "ready" {
             match steam_guard(root, false) {
@@ -594,7 +613,17 @@ fn submit(root: &Path, rows: &mut Vec<J>, mode: &str, ids: &str) -> R<()> {
         if !valid(id) {
             return Err("模组编号无效");
         }
-        if batch.contains(&id) || rows.iter().any(|v| active(v) && v["id"] == id) {
+        if rows
+            .iter()
+            .any(|v| v["mode"] == "remove" && reserves(v, id))
+        {
+            return Err("模组正在等待移除，请先在任务中心取消移除");
+        }
+        if batch.contains(&id)
+            || rows
+                .iter()
+                .any(|v| active(v) && v["mode"] != "remove" && v["id"] == id)
+        {
             continue;
         }
         if library(root).join(id).is_dir() != (mode != "add") {
@@ -605,7 +634,7 @@ fn submit(root: &Path, rows: &mut Vec<J>, mode: &str, ids: &str) -> R<()> {
     if batch.is_empty() {
         return Err("所选模组已在任务队列中");
     }
-    if batch.len() + rows.iter().filter(|v| active(v)).count() > 256 {
+    if batch.len() + removal::workload(rows) > 256 {
         return Err("同时最多排队 256 个模组");
     }
     let stamp = SystemTime::now()
@@ -669,7 +698,11 @@ pub fn action(root: &Path, body: &str) -> R<()> {
                 .iter_mut()
                 .find(|v| v["key"] == *key && active(v))
                 .ok_or("任务已结束")?;
-            status(v, "cancelled", "已从队列取消");
+            if v["mode"] == "remove" {
+                removal::cancel(v);
+            } else {
+                status(v, "cancelled", "已从队列取消");
+            }
         }
         ["approve", key, token] => {
             let v = &mut next[queue.confirmable(root, key, Some(token))?];
@@ -687,6 +720,9 @@ pub fn action(root: &Path, body: &str) -> R<()> {
                 .find(|v| v["key"] == *key && (v["state"] == "failed" || v["state"] == "cancelled"))
                 .ok_or("任务不可重试")?
                 .clone();
+            if old["mode"] == "remove" {
+                return Err("移除前需要重新核对模组和版本，请重新确认");
+            }
             submit(
                 root,
                 &mut next,
