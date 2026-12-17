@@ -1,26 +1,38 @@
 <script setup lang="ts">
 import {panelFetch} from '../gateway'
 import {computed,inject,ref,onBeforeUnmount,watch,nextTick} from 'vue'
+import {useElementSize} from '@vueuse/core'
 import {fetchCatalog,type Preview} from '../management/catalog'
 import {activeTask,confirmTask,sendTask,stateText} from '../management/tasks'
+import {removalBlock,useRemovals,type Removal} from '../management/removals'
+import {usePageRefresh} from '../interactions'
 import type {ModTask} from '../api'
 import ModTransfer from './ModTransfer.vue'
 import ModDetail from './ModDetail.vue'
 import {useRoute,useRouter} from 'vue-router'
 import {closure,usage,planChange} from '../management/library'
-import {NCheckbox,NTabs,NTab,NSelect,NButton,NInput} from 'naive-ui'
-import {Download,Puzzle} from '@lucide/vue'
+import {NCheckbox,NTabs,NTab,NSelect,NButton,NInput,NDropdown} from 'naive-ui'
+import {ChevronDown,Download,Puzzle} from '@lucide/vue'
 import {controlsKey} from '../management/context'
 import {usePanel} from '../stores/panel'
 import {postRoom,type Workshop} from '../api'
 
 const controls=inject(controlsKey)!
 const panel=usePanel()
+const removals=useRemovals()
 const router=useRouter()
 const draftRoom=controls.modDraft()
 const draft=!!draftRoom
 const hasKey=ref<boolean>()
-void postRoom('catalog\nsettings').then(data=>{hasKey.value=data.hasKey}).catch(()=>{hasKey.value=undefined})
+const keyError=ref('')
+let keyPending:Promise<void>|undefined
+function refreshKey(){
+  return keyPending??=postRoom('catalog\nsettings').then(data=>{
+    hasKey.value=data.hasKey
+    keyError.value=''
+  }).catch(()=>{keyError.value='无法读取工坊密钥状态，请刷新后重试。'}).finally(()=>{keyPending=undefined})
+}
+usePageRefresh(refreshKey)
 const roomId=ref(draftRoom?.id??panel.rooms.find(r=>!r.phase||r.phase==='failed')?.id??panel.rooms[0]?.id)
 const target=computed(()=>panel.rooms.find(r=>r.id===roomId.value&&(!r.phase||r.phase==='failed')))
 function configure(){
@@ -53,7 +65,7 @@ const job=computed(()=>{
   return current
 })
 const queueFault=computed(()=>library.value.queueError)
-const locked=computed(()=>busy.value)
+const locked=computed(()=>busy.value||removals.running)
 interface Remote {id:string,name:string,author:string,description:string,image:string,manifest:string,bytes:number,updated:number,legacy:boolean}
 const sort=ref('trend'),term=ref(''),query=ref(''),results=ref<Remote[]>([]),page=ref(0),pages=ref(0)
 const checking=ref(false),loading=ref(false),updating=ref(false)
@@ -68,7 +80,7 @@ const status=(m:Workshop['items'][number])=>{
   if(!data?.manifest||m.manifest==='0'||!m.manifest||data.manifest==='0')return checked.value?'无法确认':'待检查'
   return m.manifest===data.manifest?'已是最新':'可更新'
 }
-const pending=computed(()=>library.value.items.filter(m=>status(m)==='可更新'))
+const pending=computed(()=>library.value.items.filter(m=>status(m)==='可更新'&&!taskBlock(m.id,false)))
 const size=(v:number)=>!v?'':v<1048576?Math.ceil(v/1024)+' KiB':(v/1048576).toFixed(2)+' MiB'
 let gone=false
 onBeforeUnmount(()=>{gone=true})
@@ -147,14 +159,18 @@ watch([tab,()=>library.value.items.map(m=>m.id+':'+m.manifest).join(',')],()=>vo
 const refreshTimer=setInterval(()=>{if(!document.hidden&&tab.value==='library'){seen.clear();void hydrate()}},15*60_000)
 onBeforeUnmount(()=>clearInterval(refreshTimer))
 let browsed=false,sequence=0
+const expanded=ref(false)
 const trending=ref(false)
-watch([tab,hasKey],([view,key])=>{
-  if(view==='workshop'&&key&&!browsed&&!term.value.trim())void browse(1,true)
-},{immediate:true})
+function loadPopular(){
+  if(!gone&&tab.value==='workshop'&&hasKey.value&&!browsed&&!term.value.trim())void browse(1,true)
+}
+void refreshKey().then(loadPopular)
+watch(tab,loadPopular)
 async function browse(n=1,automatic=false,flipping=false){
   if(loading.value)return
   const attempt=++sequence
   browsed=true
+  expanded.value=true
   trending.value=automatic
   loading.value=!automatic
   error.value='';summary.value=''
@@ -162,7 +178,7 @@ async function browse(n=1,automatic=false,flipping=false){
   let painted=false
   function show(data:any){
     if(gone||attempt!==sequence)return
-    if(flipping&&!painted)void nextTick(()=>catalogTop.value?.scrollIntoView({block:'start'}))
+    if(flipping&&!painted&&expanded.value&&tab.value==='workshop')void nextTick(()=>catalogTop.value?.scrollIntoView({block:'start'}))
     painted=true
     summary.value=routeInfo(data)+(data.ticket?' · 正在后台刷新':'')
     results.value=data.rows.filter((m:Remote)=>!clientOnly(m.id));page.value=n;pages.value=data.pages
@@ -223,11 +239,55 @@ const rows=computed(()=>inventory.value.filter(m=>m.flags[filter.value]&&
   [m.id,m.name,m.author,metadata.value[m.id]?.name,metadata.value[m.id]?.author,records.value[m.id]?.name,records.value[m.id]?.author].join(' ').toLowerCase().includes(search.value.trim().toLowerCase())))
 const selected=computed(()=>rows.value.filter(m=>picked.value.has(m.id)))
 const selectedIds=computed(()=>selected.value.map(m=>m.id))
-const upgrades=computed(()=>selected.value.filter(m=>m.flags.updates).map(m=>m.id))
-const removable=computed(()=>selected.value.filter(m=>!m.used))
+function taskBlock(id:string,repair:boolean){
+  const mod=index.value.get(id)
+  if(queueFault.value)return queueFault.value
+  if(!library.value.steam)return '请先安装 SteamCMD'
+  if(queued(id))return '已在任务中心'
+  if(!mod)return '不在模组库中'
+  if(mod.client)return '仅客户端模组'
+  if(repair&&!hasKey.value)return '检查前置需要 Steam Web API Key'
+  if(repair&&!mod.ready&&!mod.requiresError)return '本地文件不完整'
+  return ''
+}
+const upgrades=computed(()=>selected.value.filter(m=>m.flags.updates&&!taskBlock(m.id,false)).map(m=>m.id))
+const repairs=computed(()=>selectedIds.value.filter(id=>!taskBlock(id,true)))
+function removal(id:string):Removal{
+  const item=inventory.value.find(m=>m.id===id)
+  return {id,name:label(id),manifest:item?.manifest,
+    reason:item?removalBlock(library.value,id,item.used):'已不在模组库中'}
+}
+const candidates=computed(()=>selectedIds.value.map(removal))
+const removable=computed(()=>candidates.value.filter(row=>!row.reason))
+const retryable=computed(()=>removals.failed.map(row=>removal(row.id)).filter(row=>!row.reason))
+const libraryEl=ref<HTMLElement>()
+const bulkEl=ref<HTMLElement>()
+const {width}=useElementSize(libraryEl)
+const compact=computed(()=>width.value<730)
+const bulkActions=computed(()=>[
+  {key:'enable',label:'批量启用',disabled:!editable.value},
+  {key:'disable',label:'批量停用',disabled:!editable.value},
+  {key:'repair',label:'检查前置',disabled:!repairs.value.length},
+  {key:'update',label:'批量更新 · '+upgrades.value.length,disabled:!upgrades.value.length},
+  {key:'remove',label:'批量移除 · '+removable.value.length,disabled:!removable.value.length}
+])
+const menu=computed(()=>bulkActions.value.filter(action=>compact.value||action.key==='remove'))
+function bulkAction(key:string){
+  if(working.value||!selected.value.length)return
+  if(key==='remove')void removeMods(candidates.value)
+  if(key==='enable'||key==='disable')void changeMods(key==='enable')
+  if(key==='repair')void update(repairs.value,true)
+  if(key==='update')void update(upgrades.value)
+}
 function toggle(id:string,checked:boolean){
-  if(checked)picked.value.add(id)
-  else picked.value.delete(id)
+  if(!checked){picked.value.delete(id);return}
+  picked.value.add(id)
+  void nextTick(()=>{
+    const row=libraryEl.value?.querySelector<HTMLElement>('[data-mod="'+CSS.escape(id)+'"]')
+    const bar=bulkEl.value
+    if(row&&bar&&row.getBoundingClientRect().bottom>bar.getBoundingClientRect().top)
+      row.scrollIntoView({block:'end'})
+  })
 }
 function selectVisible(checked:boolean){
   picked.value=new Set(checked?rows.value.map(m=>m.id):[])
@@ -262,33 +322,23 @@ async function changeMods(enable:boolean){
     await router.push('/')
   }catch(e){error.value=(e as Error).message}
 }
-const progress=ref('')
-async function removeSelected(){
-  if(working.value||!removable.value.length)return
-  const ids=removable.value.map(m=>m.id)
-  const skipped=selected.value.length-ids.length
+async function removeMods(selection:Removal[],single=false){
+  const ids=selection.filter(m=>!m.reason).map(m=>m.id)
+  if(working.value||!ids.length)return
+  const skipped=selection.filter(m=>m.reason)
   const message=['将删除本地文件，使用时需重新下载。',describe(ids)]
   const dependents=library.value.items.filter(m=>!ids.includes(m.id)&&m.requires?.some(id=>ids.includes(id)))
   if(dependents.length)message.push('以下模组依赖这些文件，移除后再启用时需要补齐前置。\n'+describe(dependents.map(m=>m.id)))
-  if(skipped)message.push('跳过 '+skipped+' 个已由房间或草稿引用的模组。')
-  if(!await controls.requestConfirm('移除 '+ids.length+' 个模组',message.join('\n'),'确认移除','error')||gone)return
-  busy.value=true
+  if(skipped.length)message.push('跳过 '+skipped.length+' 个模组',...skipped.map(m=>m.name+' · '+m.reason))
+  if(ids.length>1)message.push('可切换页面。移除完成前请保持面板窗口打开。')
+  const title=single?'移除模组 '+ids[0]:'移除 '+ids.length+' 个模组'
+  if(!await controls.requestConfirm(title,message.join('\n'),single?'移除':'确认移除','error')||gone||working.value)return
   error.value=notice.value=''
-  let done=0
-  try{
-    for(const id of ids){
-      if(gone)return
-      progress.value='正在移除 '+(done+1)+' / '+ids.length+' · '+label(id)
-      await postRoom('workshop\nremove\n'+id)
-      picked.value.delete(id)
-      done++
-    }
-    notice.value='已移除 '+done+' 个模组'+(skipped?'，跳过 '+skipped+' 个已引用模组':'')
-  }catch(e){error.value='已移除 '+done+' 个，后续已停止。'+(e as Error).message}
-  finally{progress.value='';await panel.refresh();busy.value=false}
+  picked.value.clear()
+  await removals.start(selection,controls.modDraft)
 }
 // Attach the whole queue to the selected mod, including its prerequisites.
-const visibleIds=computed(()=>new Set((tab.value==='library'?rows.value:page.value?results.value:[]).map(m=>m.id)))
+const visibleIds=computed(()=>new Set((tab.value==='library'?rows.value:page.value&&expanded.value?results.value:[]).map(m=>m.id)))
 const owner=computed(()=>{
   const j=job.value
   if(!j||j.stage==='done')return ''
@@ -343,9 +393,19 @@ async function update(ids:string[],repair=false){
   if(!ids.length||working.value)return
   const title=repair?'检查前置':'更新'
   const hint=repair?'发现缺失的前置时，请在任务中心确认下载。':'请先停止所有房间并备份存档。新文件将供所有引用房间使用。'
-  if(!await controls.requestConfirm(title+' · '+ids.length+' 个模组',[describe(ids),hint,'后台逐项执行，离开页面后仍会继续。'].join('\n'),repair?'开始检查':'开始更新')||gone)return
+  const lines=[describe(ids),hint,'后台逐项执行，离开页面后仍会继续。']
+  if(repair&&selectedIds.value.length>ids.length)for(const id of selectedIds.value){
+    if(!ids.includes(id))lines.push('跳过 '+label(id)+' · '+taskBlock(id,true))
+  }
+  if(!await controls.requestConfirm(title+' · '+ids.length+' 个模组',lines.join('\n'),repair?'开始检查':'开始更新')||gone||working.value)return
   updating.value=true;error.value=notice.value=''
-  try{await enqueue(ids,repair?'repair':'update')}
+  try{
+    for(const id of ids){
+      const blocked=taskBlock(id,repair)
+      if(blocked)throw Error(label(id)+' · '+blocked+'，请重新选择')
+    }
+    await enqueue(ids,repair?'repair':'update')
+  }
   catch(e){error.value=(e as Error).message}
   finally{updating.value=false}
 }
@@ -369,8 +429,8 @@ function parseId(raw:string){
   }
   return /^[1-9]\d{0,19}$/.test(id)?id:''
 }
-async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
-  if(busy.value)return
+async function run(action:'add'|'repair'|'cancel',value:string){
+  if(busy.value||action!=='cancel'&&removals.running)return
   error.value=''
   busy.value=true
   try{
@@ -381,12 +441,11 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
     }else{
       const id=parseId(value)
       if(!id)throw Error('请输入数字 ID 或 Steam 创意工坊物品链接')
-      if(action==='remove'){
-        if(!await controls.requestConfirm('移除模组 '+id,'将删除此模组的本地文件。下次使用需要重新下载。','移除','error'))return
-        await postRoom('workshop\nremove\n'+id)
-      }else{
-        await enqueue([id],action);return
+      if(action==='repair'){
+        const blocked=taskBlock(id,true)
+        if(blocked)throw Error(blocked)
       }
+      await enqueue([id],action);return
     }
     await panel.refresh()
   }catch(e){error.value=e instanceof Error?e.message:'请求失败，请刷新重试'}
@@ -408,18 +467,38 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
     :image="covers[detailId]||remoteDetail?.image" :author="remoteDetail?.author" :description="remoteDetail?.description"
     :legacy="remoteDetail?.legacy" :locked="!!queueFault||locked||updating||clientOnly(detailId)||!!queued(detailId)" :library="library" :query="queryWorkshop"
     @close="detailId=''" @locate="locate" @download="download"/>
-  <div v-if="(transfer&&!owner)||error||notice||progress" class="feedback">
+  <div v-if="(transfer&&!owner)||error||notice||keyError" class="feedback">
     <ModTransfer v-if="transfer&&!owner" v-bind="transfer" fallback/>
-    <div v-if="progress" role="status" class="flex gap-2 flex-wrap items-center">{{progress}}
-    </div>
     <p v-if="notice" role="status">{{notice}}</p>
     <p v-if="error" role="alert" class="warn">{{error}}</p>
+    <p v-if="keyError" role="alert" class="warn">{{keyError}}</p>
   </div>
+  <section v-if="removals.entries.length" class="removal-report" aria-label="模组移除结果">
+    <div class="removal-line">
+      <strong v-if="removals.running" role="status">正在移除 · 已处理 {{removals.done+removals.skipped+removals.failed.length}} / {{removals.entries.length}} {{removals.current?.name}}</strong>
+      <strong v-else role="status">已移除 {{removals.done}} 个模组</strong>
+      <span v-if="removals.skipped">已跳过 {{removals.skipped}} 项</span>
+      <span v-if="removals.failed.length" class="warn">失败 {{removals.failed.length}} 项</span>
+      <small v-if="removals.running">可切换页面，请保持窗口打开。</small>
+      <template v-else>
+        <NButton v-if="removals.failed.length" size="small" :disabled="working||!retryable.length" @click="removeMods(retryable)">重试失败项 · {{retryable.length}}</NButton>
+        <NButton size="small" quaternary @click="removals.entries=[]">收起记录</NButton>
+      </template>
+    </div>
+    <details>
+      <summary>查看移除明细</summary>
+      <ul>
+        <li v-for="row in removals.entries" :key="row.id" :class="{warn:row.state==='失败'}">
+          {{row.name}}（{{row.id}}） · {{row.state}}{{row.reason?' · '+row.reason:''}}
+        </li>
+      </ul>
+    </details>
+  </section>
   <article ref="catalogTop" v-show="tab==='workshop'" class="workshop">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2>发现模组</h2>
       <div class="flex items-center gap-3 flex-wrap">
-        <NButton v-if="page" size="small" quaternary @click="page=0">收起结果</NButton>
+        <NButton v-if="page" size="small" quaternary :aria-expanded="expanded" @click="expanded=!expanded">{{expanded?'收起结果':'展开结果'}}</NButton>
         <RouterLink to="/network">网络设置与诊断</RouterLink>
       </div>
     </div>
@@ -435,7 +514,7 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
     <small v-if="trending" role="status">正在加载热门模组…</small>
     <small v-else-if="!loading && summary">{{summary}}</small>
     <p v-if="panel.management&&!library.steam">需要先到 <RouterLink to="/tools">安装与更新</RouterLink> 安装 SteamCMD。</p>
-    <template v-if="page">
+    <template v-if="page&&expanded">
       <p v-if="!results.length">没有找到匹配的饥荒联机版模组。</p>
       <div class="catalog">
         <section v-for="m in results" :key="m.id" :class="{downloading:owner===m.id&&job?.stage==='running'}">
@@ -468,7 +547,7 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
       </div>
     </template>
   </article>
-  <article v-show="tab==='library'" class="workshop mod-library">
+  <article v-show="tab==='library'" ref="libraryEl" class="workshop mod-library">
     <div class="library-head">
       <h2>已安装模组</h2>
       <NInput v-if="library.items.length" v-model:value="search" class="filter-mods" placeholder="搜索名称、作者或 ID" clearable/>
@@ -490,24 +569,15 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
         :disabled="!viewRoom&&(f.key==='on'||f.key==='off')" @click="filter=f.key">{{f.text}} <span>{{f.key==='updates'&&!f.count&&!checked?(checking?'检查中':'待检查'):f.count}}</span></button>
     </div>
     <small v-if="filter==='updates'&&!checked&&!pending.length">{{checking?'正在查询工坊版本…':'点击「检查更新」获取可更新的模组。'}}</small>
-    <div v-if="rows.length" class="bulk">
+    <div v-if="rows.length" class="bulk-select">
       <NCheckbox :checked="selected.length===rows.length" :indeterminate="selected.length>0&&selected.length<rows.length" @update:checked="selectVisible">全选当前结果 · {{rows.length}}</NCheckbox>
-      <template v-if="selected.length">
-        <strong>已选 {{selected.length}} 项</strong>
-        <NButton size="small" :disabled="working||!editable" @click="changeMods(true)">批量启用</NButton>
-        <NButton size="small" :disabled="working||!editable" @click="changeMods(false)">批量停用</NButton>
-        <NButton size="small" :disabled="working||!!queueFault||!hasKey||selected.some(m=>(!m.ready&&!m.requiresError)||clientOnly(m.id))" @click="update(selectedIds,true)">检查前置</NButton>
-        <NButton size="small" :disabled="working||!!queueFault||!upgrades.length" @click="update(upgrades)">批量更新 · {{upgrades.length}}</NButton>
-        <NButton size="small" type="error" secondary :disabled="working||!removable.length" @click="removeSelected">批量移除 · {{removable.length}}</NButton>
-        <NButton size="small" text @click="selectVisible(false)">取消选择</NButton>
-        <small v-if="!hasKey">检查前置需要 Steam Web API Key</small>
-      </template>
-      <small v-else>勾选模组可批量操作</small>
+      <small v-if="hasKey===false">检查前置需要 Steam Web API Key · <RouterLink to="/network">设置密钥</RouterLink></small>
+      <small v-else-if="!selected.length">勾选模组可批量操作</small>
     </div>
     <div v-if="!rows.length&&!(filter==='updates'&&!checked&&!pending.length)">{{library.items.length?'没有匹配的模组':'模组库为空，添加后可在多个房间共用。'}}
       <NButton text type="primary" @click="library.items.length?resetFilter():tab='workshop'">{{library.items.length?'清除筛选':'浏览创意工坊'}}</NButton>
     </div>
-    <div v-for="item in rows" :key="item.id" class="mod-row">
+    <div v-for="item in rows" :key="item.id" :data-mod="item.id" class="mod-row">
       <div class="mod-identity">
         <NCheckbox :checked="picked.has(item.id)" :aria-label="'选择模组 '+item.id" @update:checked="v=>toggle(item.id,v)"/>
         <button type="button" class="mod-cover" :aria-label="'查看模组详情 '+item.id" @click="detailId=item.id">
@@ -534,11 +604,23 @@ async function run(action:'add'|'repair'|'remove'|'cancel',value:string){
       </div>
       <small class="mod-status">{{queued(item.id)?stateText[queued(item.id)!.state]:status(item)}}</small>
       <div class="mod-actions">
-        <NButton v-if="(item.ready||item.requiresError)&&!clientOnly(item.id)" class="check-requires" size="small" :loading="queued(item.id)?.state==='checking'" :disabled="!!queueFault||locked||checking||updating||!!queued(item.id)" @click="run('repair',item.id)">检查前置</NButton>
-        <NButton v-if="!clientOnly(item.id)" size="small" :disabled="!!queueFault||locked||checking||updating||!!queued(item.id)" @click="update([item.id])">{{status(item)==='可更新'?'更新':'重新下载'}}</NButton>
-        <NButton size="small" :disabled="working||item.used||!!queued(item.id)" @click="run('remove',item.id)">移除</NButton>
+        <NButton v-if="(item.ready||item.requiresError)&&!clientOnly(item.id)" class="check-requires" size="small" :loading="queued(item.id)?.state==='checking'" :disabled="working||!!taskBlock(item.id,true)" :title="taskBlock(item.id,true)" @click="run('repair',item.id)">检查前置</NButton>
+        <NButton v-if="!clientOnly(item.id)" size="small" :disabled="working||!!taskBlock(item.id,false)" :title="taskBlock(item.id,false)" @click="update([item.id])">{{status(item)==='可更新'?'更新':'重新下载'}}</NButton>
+        <NButton size="small" :disabled="working||!!removalBlock(library,item.id,item.used)" :title="removalBlock(library,item.id,item.used)" @click="removeMods([removal(item.id)],true)">移除</NButton>
       </div>
       <ModTransfer v-if="transfer&&owner===item.id" v-bind="transfer"/>
+    </div>
+    <div v-if="selected.length" ref="bulkEl" class="bulk" role="group" aria-label="已选模组操作">
+      <strong>已选 {{selected.length}} 项</strong>
+      <NButton size="small" quaternary @click="selectVisible(false)">取消选择</NButton>
+      <template v-if="!compact">
+        <NButton v-for="action in bulkActions.slice(0,-1)" :key="action.key" size="small"
+          :disabled="working||action.disabled" @click="bulkAction(action.key)">{{action.label}}</NButton>
+      </template>
+      <NDropdown trigger="click" placement="top-end" :options="menu" :disabled="working" @select="bulkAction">
+        <NButton :type="compact?'primary':'default'" :disabled="working" :size="compact?'medium':'small'">{{compact?'批量操作':'更多'}}<ChevronDown :size="14"/></NButton>
+      </NDropdown>
+      <small v-if="!removable.length" class="bulk-hint">不可移除 · {{candidates[0]?.reason}}</small>
     </div>
   </article>
 </template>
@@ -590,6 +672,11 @@ a svg{display:inline}
 .catalog section{display:grid;grid-template-columns:auto 1fr;gap:12px;align-items:center;padding:16px;border:1px solid var(--line);border-radius:var(--dst-radius-group)}
 .mod-tabs{margin-bottom:18px}
 .feedback{margin-bottom:16px;display:grid;gap:8px}
+.removal-report{margin-bottom:16px;padding:12px 14px;border:1px solid var(--line);border-radius:var(--dst-radius-group);background:var(--card);overflow-wrap:anywhere}
+.removal-line{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:14px}
+.removal-line strong{margin-right:auto;color:var(--accent)}
+.removal-report summary{color:var(--accent);cursor:pointer}
+.removal-report ul{max-height:32dvh;overflow:auto;overscroll-behavior:contain;line-height:1.9}
 .catalog section.downloading{border-color:color-mix(in srgb,var(--accent) 55%,var(--line));background:color-mix(in srgb,var(--accent) 4%,var(--card))}
 .catalog .transfer{align-self:stretch;align-content:center;min-height:109px}
 .catalog-open{grid-column:1/-1;display:flex;align-items:center;gap:12px}
@@ -605,7 +692,7 @@ a svg{display:inline}
 .catalog p{margin:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;line-height:1.6;min-height:3.2em}
 .catalog small{display:block;color:var(--sub)}
 @media(max-width:560px){form{flex-wrap:wrap}form .n-input{flex-basis:100%}}
-.library-head,.room-context,.filter-list,.bulk{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.library-head,.room-context,.filter-list,.bulk,.bulk-select{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .library-head h2{margin-right:auto}
 .room-context,.bulk{font-size:14px}
 .room-context small{flex:1 1 310px}
@@ -614,10 +701,14 @@ a svg{display:inline}
 .filter-list button span{font-size:13px;margin-left:4px;font-variant-numeric:tabular-nums}
 .filter-list button:hover:not(:disabled),.filter-list button[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 10%,transparent);color:var(--accent);border-color:var(--accent)}
 .filter-list button:disabled{cursor:default;opacity:.55}
-.bulk{background:var(--bg);border-radius:var(--dst-radius-group);padding:11px 14px}
+.bulk-select{background:var(--bg);border-radius:var(--dst-radius-group);padding:11px 14px}
+.bulk{position:sticky;bottom:8px;z-index:2;border:1px solid var(--line);background:var(--card);border-radius:var(--dst-radius-group);box-shadow:0 4px 20px #102f2c1c;padding:10px 14px}
+.bulk strong{margin-right:auto}
+.bulk-hint{flex-basis:100%}
+.mod-row{scroll-margin-bottom:100px}
 .bulk strong,.mod-usage .enabled{color:var(--accent)}
 .mod-usage{display:grid;gap:2px}
 .mod-usage small{line-height:1.5}
 .mod-identity .n-checkbox{flex:none}
-@container(max-width:500px){.library-head .filter-mods{order:4;width:100%}.bulk{gap:8px}.mod-identity .n-checkbox{margin-right:2px}}
+@container(max-width:500px){.library-head .filter-mods{order:4;width:100%}.bulk{gap:4px;margin-inline:-12px;padding:8px;font-size:13px}.mod-identity .n-checkbox{margin-right:2px}}
 </style>

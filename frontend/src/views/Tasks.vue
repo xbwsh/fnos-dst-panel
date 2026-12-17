@@ -32,7 +32,12 @@ async function act(action:'approve'|'cancel'|'retry'|'clear',task?:ModTask){
  error.value='';pending.value=task?.key||'clear'
  try{
    if(action==='clear'){
-     if(await controls.requestConfirm('清理任务记录','清理已结束的任务记录，保留排队中的任务和已下载文件。','清理记录')&&!gone)await sendTask('clear')
+     if(tab.value!=='history'||!finished.value.length||fault.value)return
+     const keys=finished.value.map(v=>v.key).join(',')
+     const scope=finished.value.length+' 条已结束的模组任务记录'
+     if(!await controls.requestConfirm('清理已结束记录','将清理 '+scope+'。未完成的任务和下载文件会保留。','确认清理','error')||gone)return
+     if(fault.value||tab.value!=='history'||keys!==finished.value.map(v=>v.key).join(','))throw Error('已结束的任务记录有变化，请重新确认。')
+     await sendTask('clear',keys)
    }else if(task){
      if(action==='approve')await confirmTask(task,controls.requestConfirm,()=>!gone)
      else if(action==='retry'){
@@ -62,7 +67,9 @@ async function act(action:'approve'|'cancel'|'retry'|'clear',task?:ModTask){
   </NTabs>
   <p v-if="error" role="alert" class="warn">{{error}}</p>
   <article>
-    <div class="line"><h2>任务列表</h2><NButton size="small" :disabled="!!pending||!!fault||!finished.length" @click="act('clear')">清理记录</NButton></div>
+    <div class="line"><h2>任务列表</h2>
+      <NButton v-if="tab==='history'&&finished.length" size="small" :disabled="!!pending||!!fault" @click="act('clear')">清理已结束记录（{{finished.length}}）</NButton>
+    </div>
     <div v-if="!display.length&&!fault" class="empty">此处暂无任务</div>
     <div v-for="item in display" :key="item.key" class="entry">
       <span class="state" :class="item.state"><LoaderCircle v-if="['checking','running'].includes(item.state)" :size="15"/>{{stateText[item.state]}}</span>
@@ -74,12 +81,12 @@ async function act(action:'approve'|'cancel'|'retry'|'clear',task?:ModTask){
         <div v-if="running(item)&&job" class="meter" role="progressbar" aria-label="模组下载进度"><i/></div>
       </div>
       <div class="actions">
-        <NButton v-if="item.state==='waiting'" size="small" type="primary" :disabled="!!pending||!!fault" @click="act('approve',item)">查看并确认</NButton>
         <NButton v-if="activeTask(item)" size="small" :disabled="!!pending||(!running(item)&&!!fault)||(running(item)&&!job?.control?.canCancel)" @click="act('cancel',item)">{{running(item)&&job?.control?.cancelling?'正在取消':'取消任务'}}</NButton>
+        <NButton v-if="item.state==='waiting'" size="small" type="primary" :disabled="!!pending||!!fault" @click="act('approve',item)">查看并确认</NButton>
         <NButton v-if="item.state==='failed'||item.state==='cancelled'" size="small" :disabled="!!pending||!!fault||live.some(t=>t.id===item.id)" @click="act('retry',item)">重试</NButton>
       </div>
     </div>
-    <small>保留最近 60 条结束记录。清理记录不会移除模组。</small>
+    <small v-if="tab==='history'">保留最近 60 条结束记录。清理记录不会移除模组。</small>
   </article>
 </div>
 </template>
@@ -91,6 +98,7 @@ async function act(action:'approve'|'cancel'|'retry'|'clear',task?:ModTask){
 .summary>div{flex:1 1 280px}
 a{font-weight:600;color:var(--accent)}
 .line{padding-bottom:14px}
+.actions{justify-content:flex-end;margin-left:auto}
 .entry{display:grid;grid-template-columns:110px minmax(0,1fr) auto;align-items:center;gap:16px;padding:18px 0;border-top:1px solid var(--line)}
 .details{overflow-wrap:anywhere}
 small,p{color:var(--sub);display:block;margin-top:5px}

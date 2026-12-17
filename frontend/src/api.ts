@@ -29,6 +29,7 @@ export interface ModTask {
   state:'queued'|'checking'|'waiting'|'blocked'|'ready'|'running'|'failed'|'cancelled'|'done'
   message:string;created:number;changed:number;approval?:string;direct?:boolean
   dependencies?:{id:string;name:string;installed:boolean}[]
+  reservedIds?:string[]
 }
 export interface RoomIssue {
   id:number
@@ -110,7 +111,7 @@ export async function postRoom(body:string){
     headers:{'X-DST-Action':'rooms','Content-Type':'text/plain;charset=UTF-8'},
     body,signal:AbortSignal.timeout(12000)
   })
-  if(!response.headers.get('content-type')?.includes('application/json'))throw Error('请重新登录飞牛管理员账号')
+  if(!response.headers.get('content-type')?.includes('application/json'))throw Error('管理服务暂不可用，请稍后重试')
   const result=await response.json()
   if(!response.ok||result.error)throw Error(result.error||'请求失败，请刷新重试')
   return result

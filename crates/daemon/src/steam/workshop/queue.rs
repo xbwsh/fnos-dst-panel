@@ -239,21 +239,29 @@ pub fn inspect(root: &Path, key: &str) -> R<String> {
 }
 pub fn snapshot() -> String {
     let rows = LIST.lock().unwrap();
-    json::stringify(
-        rows.rows
-            .iter()
-            .map(|v| {
-                let mut copy = v.clone();
-                copy.remove("ticket");
-                copy.remove("ticketRetry");
-                copy.remove("plan");
-                copy.remove("direct");
-                copy.remove("approved");
-                copy.remove("dependencies");
-                copy
-            })
-            .collect::<Vec<_>>(),
-    )
+    json::stringify(rows.rows.iter().map(summary).collect::<Vec<_>>())
+}
+fn summary(row: &J) -> J {
+    let mut copy = row.clone();
+    for field in [
+        "ticket",
+        "ticketRetry",
+        "plan",
+        "direct",
+        "approved",
+        "dependencies",
+    ] {
+        copy.remove(field);
+    }
+    // Match reserved() without exposing plans or sending the full dependency metadata.
+    if active(row) && !row["dependencies"].is_empty() {
+        copy["reservedIds"] = row["dependencies"]
+            .members()
+            .filter_map(|d| d["id"].as_str())
+            .collect::<Vec<_>>()
+            .into();
+    }
+    copy
 }
 fn settle(rows: &mut [J]) -> bool {
     let Some(v) = rows.iter_mut().find(|v| v["state"] == "running") else {
@@ -643,6 +651,19 @@ pub fn action(root: &Path, body: &str) -> R<()> {
     match fields.as_slice() {
         ["submit", mode, ids] => submit(root, &mut next, mode, ids)?,
         ["clear"] => next.retain(active),
+        ["clear", keys] => {
+            // The history view lists newest first. A job may finish between
+            // opening the confirmation and acquiring the queue lock.
+            let history = next
+                .iter()
+                .rev()
+                .filter(|v| !active(v))
+                .map(|v| v["key"].as_str().unwrap_or_default());
+            if keys.is_empty() || !history.eq(keys.split(',')) {
+                return Err("已结束的任务记录有变化，请刷新后重新确认");
+            }
+            next.retain(active);
+        }
         ["cancel", key] => {
             let v = next
                 .iter_mut()
@@ -677,7 +698,7 @@ pub fn action(root: &Path, body: &str) -> R<()> {
     }
     trim(&mut next);
     queue.persist(root, Some(next))?;
-    if body == "clear" {
+    if fields[0] == "clear" {
         let mut job = JOB.lock().unwrap();
         if job.as_ref().is_some_and(|j| {
             j.stage != "running" && !queue.rows.iter().any(|v| v["key"] == j.task_key.as_str())
@@ -698,6 +719,12 @@ fn expire_ticket_rechecks_once_without_forgetting_prior_approval() {
     assert_eq!(v["state"], "queued");
     assert_eq!(v["approved"], true);
     assert_eq!(v["dependencies"][0]["id"], "71");
+    let public = summary(&v);
+    assert_eq!(public["reservedIds"][0], "71");
+    assert!(public["dependencies"].is_null());
+    assert!(public["approved"].is_null());
+    v["state"] = "done".into();
+    assert!(summary(&v)["reservedIds"].is_null());
     v["state"] = "checking".into();
     v["ticket"] = "expired-again".into();
     assert_eq!(check(root, &mut v, &mut plans), Err(catalog::QUERY_EXPIRED));
@@ -963,7 +990,9 @@ echo "Success. Downloaded item $7 to mock"
     let failed = parse(&super::info(&root)).unwrap();
     assert_eq!(failed["job"]["stage"], "failed");
     assert_eq!(failed["job"]["taskKey"], retry["key"]);
-    submit("clear");
+    assert!(action(&root, "clear\nold-key").is_err());
+    assert_eq!(read_queue(&root).unwrap().len(), 1);
+    submit(&format!("clear\n{}", retry["key"]));
     let cleared = parse(&super::info(&root)).unwrap();
     assert!(cleared["job"].is_null() && cleared["tasks"].is_empty());
     submit("submit\nupdate\n123,777");

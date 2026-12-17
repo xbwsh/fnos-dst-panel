@@ -3,6 +3,7 @@ import {computed,ref,watch} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
 import {NSelect,NButton} from 'naive-ui'
 import {usePanel} from '../stores/panel'
+import {usePageRefresh} from '../interactions'
 import {runtime,postRoom,size,type History} from '../api'
 import Device from './Device.vue'
 import {Activity,Server} from '@lucide/vue'
@@ -53,23 +54,35 @@ function freshness(n:number|null){
 }
 
 const historyError=ref(''),error=ref(''),message=ref(''),busy=ref(false)
-let seq=0
+let seq=0,trendRequest:Promise<void>|undefined
 watch(()=>[room.value?.id,room.value?.rev,room.value?.phase].join('/'),()=>{
   history.value={}
+  historyError.value=''
   message.value=''
   error.value=''
 })
-watch(()=>tab.value==='monitor'?room.value:undefined,async r=>{
+async function readHistory(){
   const turn=++seq
-  historyError.value=''
-  if(!r||!live.value||document.hidden)return
+  const r=room.value
+  if(tab.value!=='monitor'||!r||!live.value||document.hidden||panel.roomsStale)return
   try{
     const response=await runtime(r,'history')
-    if(turn===seq)history.value=response.history??{}
-  }catch{if(turn===seq){history.value={};historyError.value='趋势读取失败，下次刷新会重试。'}}
+    if(turn===seq){
+      history.value=response.history??{}
+      historyError.value=''
+    }
+  }catch{if(turn===seq)historyError.value='趋势读取失败，下次刷新会重试。'}
+}
+watch(()=>tab.value==='monitor'?room.value:undefined,()=>{
+  trendRequest=readHistory()
 },{immediate:true})
+// A fresh room snapshot already starts the matching history read.
+usePageRefresh(async panelRead=>{
+  await panelRead
+  await trendRequest
+})
 async function test(lua=false){
- if(busy.value)return
+ if(busy.value||panel.roomsStale||!panel.management||(!lua&&panel.deviceStale))return
  const target=room.value
  busy.value=true
  message.value=error.value=''
@@ -85,7 +98,6 @@ async function test(lua=false){
 const pct=(n:number|null)=>n==null?'—':n.toFixed(1)+'%'
 </script>
 <template>
-<template v-if="panel.device">
 <div class="sections" aria-label="性能中心分区" role="group">
  <RouterLink v-for="t in tabs" :key="t.id" :to="{path:'/performance',query:t.id==='monitor'?{tab:t.id,room:selected}:{}}" :class="{chosen:tab===t.id}" :aria-current="tab===t.id?'page':undefined">
   <component :is="t.icon" :size="17"/>{{t.label}}
@@ -93,11 +105,16 @@ const pct=(n:number|null)=>n==null?'—':n.toFixed(1)+'%'
 </div>
 <p v-if="error" class="notice" role="alert">{{error}}</p>
 <template v-if="tab==='device'">
+<div class="retry" v-if="panel.deviceStale">
+  <span>{{panel.device?'设备信息暂未更新':'暂时无法读取设备信息'}}</span>
+  <NButton size="small" :loading="panel.busy" @click="panel.refresh()">重试设备信息</NButton>
+</div>
+<p v-else-if="!panel.device" role="status">正在读取设备信息…</p>
 <Device/>
-<article class="mt-4">
+<article v-if="panel.device" class="mt-4">
  <div class="flex items-center justify-between gap-3 flex-wrap">
   <h3>硬件快速测试</h3>
-  <NButton :disabled="busy||!!bench?.wait||bench?.busy" @click="test()">{{bench?.busy?'测试中…':bench?.wait?'约 '+bench.wait+' 秒后可重测':'一键测试'}}</NButton>
+  <NButton :disabled="busy||!panel.management||panel.roomsStale||panel.deviceStale||!!bench?.wait||bench?.busy" @click="test()">{{bench?.busy?'测试中…':bench?.wait?'约 '+bench.wait+' 秒后可重测':'一键测试'}}</NButton>
  </div>
  <p>空闲时运行，最多占用 4 个线程并读写 256 KiB 临时数据。CPU 数值越高越好，读写耗时越低越好。仅用于同机对比，不折算为玩家人数。</p>
  <template v-if="result">
@@ -118,8 +135,14 @@ const pct=(n:number|null)=>n==null?'—':n.toFixed(1)+'%'
  <NSelect v-if="panel.rooms.length" v-model:value="selected" aria-label="监控房间" class="room-picker"
    :options="panel.rooms.map(r=>({value:r.id,label:r.name}))"/>
 </div>
-<p v-if="!room">请选择房间，或到运行概览新建房间。</p>
-<p v-else-if="!live">房间未运行，启动后可查看实时数据。<RouterLink to="/" class="primary">返回运行概览</RouterLink></p>
+<div class="retry" v-if="panel.roomsStale">
+  <span>{{room?'当前显示上次读取的房间数据':'暂时无法读取房间数据'}}</span>
+  <NButton size="small" :loading="panel.busy" @click="panel.refresh()">重试房间数据</NButton>
+</div>
+<p v-if="!panel.management&&!panel.roomsStale" role="status">正在读取房间数据…</p>
+<p v-else-if="!room&&!panel.roomsStale">请选择房间，或到运行概览新建房间。</p>
+<template v-if="room">
+<p v-if="!live">房间未运行，启动后可查看实时数据。<RouterLink to="/" class="primary">返回运行概览</RouterLink></p>
 <template v-else>
 <div class="plan summary">
  <div><small>在线玩家</small><b>{{room.online??'—'}} / {{room.players}}</b></div>
@@ -140,7 +163,9 @@ const pct=(n:number|null)=>n==null?'—':n.toFixed(1)+'%'
    :options="[5,15,30,60].map(value=>({value,label:'最近 '+value+' 分钟'}))"/>
  <small>每个世界约 6 秒采集一次 · 仅保留本次运行的数据</small>
 </div>
-<p role="alert" v-if="historyError">{{historyError}}</p>
+<div class="retry" role="alert" v-if="historyError">{{historyError}}
+  <NButton size="small" :disabled="panel.roomsStale" @click="readHistory">重试趋势</NButton>
+</div>
 <div class="worlds">
  <article v-for="s in worlds" :key="s.world">
   <div class="flex items-center justify-between gap-2 flex-wrap">
@@ -171,7 +196,7 @@ const pct=(n:number|null)=>n==null?'—':n.toFixed(1)+'%'
   <summary>高级诊断 · Lua 引擎测试</summary>
   <p>各世界执行 5 万次固定算术运算，可能短暂占用游戏线程。不会切换引擎。</p>
   <div v-for="s in worlds" :key="s.world" class="detail">{{s.world==='Master'?'地面':'洞穴'}}脚本微测 <b>{{s.luaUs==null?'—':s.luaUs===0?'低于计时精度':s.luaUs+' µs'}}</b></div>
-  <NButton class="mt-4" :disabled="busy||room.phase!=='running'" @click="test(true)">测试当前 Lua 引擎</NButton>
+  <NButton class="mt-4" :disabled="busy||panel.roomsStale||room.phase!=='running'" @click="test(true)">测试当前 Lua 引擎</NButton>
   <p v-if="message">{{message}}</p>
  </details>
 </article>
@@ -180,6 +205,7 @@ const pct=(n:number|null)=>n==null?'—':n.toFixed(1)+'%'
 </template>
 </template>
 <style scoped>
+.retry{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;color:var(--warn);margin-bottom:12px}
 .summary{grid-template-columns:repeat(4,minmax(0,1fr))}
 .summary div{background:var(--card);border:1px solid var(--line)}
 .summary b{font-size:clamp(15px,1.4vw,23px)}

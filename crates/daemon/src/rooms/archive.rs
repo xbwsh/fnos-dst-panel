@@ -16,6 +16,34 @@ static JOBS: Mutex<BTreeMap<u16, (&'static str, &'static str, bool)>> = Mutex::n
 fn valid(key: &str) -> bool {
     key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit())
 }
+fn pending_upload(root: &Path, key: &str) -> Result<PathBuf> {
+    let dir = root.parent().ok_or(IO)?.join("archive-inbox");
+    let path = dir.join(key);
+    if !valid(key)
+        || !folder(&dir)?
+        || !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.nlink() == 1)
+    {
+        return Err("上传文件不存在，请重新选择");
+    }
+    Ok(path)
+}
+
+// Only an unclaimed ticket may be discarded. Rename before handing it to
+// the worker, keeping it inside the inbox quota and crash-expiry sweep.
+struct ClaimedUpload(PathBuf);
+impl ClaimedUpload {
+    fn take(root: &Path, key: &str) -> Result<Self> {
+        let pending = pending_upload(root, key)?;
+        let claimed = pending.with_file_name(format!(".import-{}", generation()?));
+        disk(fs::rename(pending, &claimed))?;
+        Ok(Self(claimed))
+    }
+}
+impl Drop for ClaimedUpload {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
 fn folder(p: &Path) -> Result<bool> {
     match fs::symlink_metadata(p) {
         Ok(m) if m.is_dir() => Ok(true),
@@ -367,6 +395,10 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
     if !folder(&cfg)? || read(cfg.join(".revision"))? != *rev {
         return Err("房间已变化，请刷新");
     }
+    if *op == "discard-upload" {
+        disk(fs::remove_file(pending_upload(root, key)?))?;
+        return Ok(object! {protocol:1,discarded:true}.dump());
+    }
     let base = room.join("backups");
     private_dir(&base)?;
     let world = world_path(root, id)?;
@@ -414,13 +446,8 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
         "check" if valid(key) => "检查导入兼容性",
         "due" if plan::due(&plan::load(&base)) => "定时备份",
         "resume" if key.is_empty() && retention::pending(&base) => "恢复备份轮换",
-        "import" if valid(key) => {
-            let dir = root.parent().ok_or(IO)?.join("archive-inbox");
-            let file = dir.join(key);
-            if !folder(&dir)? || !disk(fs::symlink_metadata(&file))?.is_file() {
-                return Err("上传文件不存在，请重新选择");
-            }
-            upload = Some(file);
+        "import" => {
+            upload = Some(ClaimedUpload::take(root, key)?);
             "导入"
         }
         "migrate" => {
@@ -501,16 +528,14 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
                 "import" => upload
                     .as_ref()
                     .ok_or(IO)
-                    .and_then(|p| import::import(&base, p)),
+                    .and_then(|p| import::import(&base, &p.0)),
                 "migrate" => source
                     .as_ref()
                     .ok_or(IO)
                     .and_then(|(src, id)| import::migrate(&base, src, id)),
                 _ => Err(IO),
             };
-            if let Some(p) = upload {
-                let _ = fs::remove_file(p);
-            }
+            drop(upload);
             let _ = clear(&base.join(".writing"));
             let cleanup = rollback(&base, &world)
                 .and_then(|_| clear(&base.join(".restored")))
@@ -540,6 +565,35 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
 }
 pub(super) fn tick(root: &Path, blocked: &Blocked) {
     plan::tick(root, blocked)
+}
+#[test]
+fn discard_only_unclaimed_archive_tickets() {
+    let root = std::env::temp_dir().join(generation().unwrap());
+    let rooms = root.join("rooms");
+    let config = room(&rooms, 1).join("config");
+    let inbox = root.join("archive-inbox");
+    private_dir(&config).unwrap();
+    private_dir(&inbox).unwrap();
+    write(config.join(".revision"), "rev").unwrap();
+    let ticket = generation().unwrap();
+    let file = inbox.join(&ticket);
+    write(file.clone(), "zip").unwrap();
+    let discard = |key: &str| action(&rooms, &format!("1\nrev\ndiscard-upload\n{key}"));
+    assert!(discard("../rooms").is_err());
+    assert!(action(&rooms, &format!("1\nold\ndiscard-upload\n{ticket}")).is_err());
+    discard(&ticket).unwrap();
+    assert!(!file.exists());
+    write(file.clone(), "archive").unwrap();
+    let claimed = ClaimedUpload::take(&rooms, &ticket).unwrap();
+    assert!(discard(&ticket).is_err());
+    assert!(ClaimedUpload::take(&rooms, &ticket).is_err());
+    symlink(&claimed.0, &file).unwrap();
+    assert!(discard(&ticket).is_err());
+    assert_eq!(read(claimed.0.clone()).unwrap(), "archive");
+    let path = claimed.0.clone();
+    drop(claimed);
+    assert!(!path.exists());
+    clear(&root).unwrap();
 }
 #[test]
 fn archive_round_trip_and_interruption() {

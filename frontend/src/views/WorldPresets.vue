@@ -55,7 +55,7 @@ function saveName(){
     await request(...(create?['create']:['update',row.id,row.rev]),title,worldM,worldC)
     selected.value=rows.value[0].id
     form.value=null
-    status.value=create?'预设已保存，可在其他房间使用。':'预设已重命名。'
+    status.value=create?'预设已保存，可在其他房间使用。房间改动仍需点击「保存配置」。':'预设已重命名。'
   })
 }
 function perform(action:string){

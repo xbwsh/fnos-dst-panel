@@ -3,6 +3,7 @@ import {ref,inject} from 'vue'
 import {controlsKey} from '../management/context'
 const controls=inject(controlsKey)!
 import {NButton} from 'naive-ui'
+import MoreActions from './MoreActions.vue'
 import {runtime,type Room} from '../api'
 import {usePanel} from '../stores/panel'
 const props=defineProps<{room:Room}>()
@@ -29,15 +30,15 @@ async function ask(action:Op){
 }
 </script>
 <template>
-<div class="flex gap-2 items-center flex-wrap mt-4">
+<div class="room-actions flex gap-2 items-center justify-end flex-wrap mt-4">
   <RouterLink class="primary mr-auto" :to="'/performance?tab=monitor&room='+room.id">性能详情</RouterLink>
   <NButton size="small" @click="controls.viewLog(room)">日志</NButton>
   <NButton v-if="room.phase==='running'" size="small" @click="controls.viewMonitor(room)">玩家与资源</NButton>
   <template v-if="!room.phase||room.phase==='failed'">
     <NButton size="small" :disabled="busy" @click="controls.editRoom(room)">编辑</NButton>
-    <NButton size="small" type="error" quaternary :disabled="busy" @click="controls.askDelete(room)">删除房间</NButton>
+    <MoreActions label="更多房间操作" action="删除房间" :disabled="busy" @select="controls.askDelete(room)"/>
   </template>
-  <NButton type="primary" v-if="!room.phase||room.phase==='failed'" :disabled="busy||!room.token" @click="ask('start')">{{room.token?'启动':'待配置令牌'}}</NButton>
+  <NButton type="primary" v-if="!room.phase||room.phase==='failed'" :disabled="busy" @click="room.token?ask('start'):controls.configureToken(room)">{{room.token?'启动':'配置令牌'}}</NButton>
   <NButton v-else-if="room.phase==='timeout'" type="error" :disabled="busy" @click="ask('force')">强制停止</NButton>
   <template v-else-if="room.phase!=='stopping'">
     <NButton v-if="room.phase==='running'" :disabled="busy" @click="ask('restart')">重启</NButton>
@@ -46,3 +47,8 @@ async function ask(action:Op){
 </div>
 <p v-if="error" class="notice" role="alert">{{error}}</p>
 </template>
+<style scoped>
+.room-actions a{display:inline-flex;align-items:center;min-height:32px}
+@container (max-width:395px){.room-actions a{width:100%}}
+@container (max-width:310px){.room-actions :deep(.n-button){padding-inline:8px}}
+</style>

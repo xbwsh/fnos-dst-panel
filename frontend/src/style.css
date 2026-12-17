@@ -28,6 +28,10 @@ header .theme-picker{width:128px}
 .editing .management-host>div{display:flex;flex-direction:column;height:100%}
 @media(max-width:820px){
  .page-content{padding-top:14px}
+ .page-content :is(.tasks,.archives) .n-tabs-tab-pad{width:clamp(8px,calc(12vw - 30px),28px)}
+ .page-content :is(.tasks,.archives) .n-tabs-tab{font-size:clamp(12px,3.65vw,14px)}
+ .page-content :is(a.primary,.workshop a,.task-link a,.tasks a,.archives a){display:inline-flex;align-items:center;min-height:34px}
+ .page-content summary{padding-block:6px}
 }
 @media(max-height:550px){
  .editing .page-content{padding-block:6px}

@@ -132,7 +132,7 @@ response.globalRev='revision1'
 await nodes.globalForm.onsubmit({preventDefault(){}})
 assert.equal(calls.at(-1)[1].body,'global\n\nset\ndemo-token')
 assert.equal(nodes.globalValue.value,'')
-controls.editRoom(null)
+await controls.editRoom(null)
 assert.equal(nodes.tokenMode.value,'global')
 assert.equal(nodes.optionJit.disabled,true)
 assert.equal(nodes.runtimeEngine.value,'lua')
@@ -142,28 +142,28 @@ nodes.autoRestart.checked=true
 await nodes.roomForm.onsubmit({preventDefault(){}})
 assert.ok(calls.at(-1)[1].body.startsWith('commit\nauto\n0\n'))
 assert.equal(calls.at(-1)[1].body.split('\n').slice(-2).join('\n'),'global\n')
-controls.editRoom({id:1,rev:"abc",name:"旧房间",token:true,shared:false})
+await controls.editRoom({id:1,rev:"abc",name:"旧房间",token:true,shared:false})
 assert.equal(nodes.tokenMode.value,'own')
 await nodes.roomForm.onsubmit({preventDefault(){}})
 assert.equal(calls.at(-1)[1].body.split('\n').slice(-2).join('\n'),'keep\n')
 console.log('Token UI OK')
 const editLocked=()=>controls.editRoom({id:1,rev:"abc",name:"有密码",locked:true})
 passwordReader=async()=>{throw Error('offline')}
-editLocked()
+await editLocked()
 await Promise.resolve()
 const beforeFailure=calls.length
 await nodes.roomForm.onsubmit({preventDefault(){}})
 assert.equal(calls.length,beforeFailure)
 assert.equal(nodes.saveRoom.disabled,true)
 passwordReader=async()=>'old'
-editLocked()
+await editLocked()
 await new Promise(resolve=>setImmediate(resolve))
 assert.equal(nodes.roomPass.value,'old')
 nodes.passEye.onclick()
 assert.equal(nodes.roomPass.type,'password')
 controls.closeEditor()
 assert.equal(nodes.roomPass.value,'')
-editLocked()
+await editLocked()
 await new Promise(resolve=>setImmediate(resolve))
 assert.equal(nodes.roomPass.type,'text')
 assert.equal(nodes.roomPass.value,'old')
@@ -174,7 +174,7 @@ console.log('Password UI OK')
 response.starEngine={checkedAt:Date.now()/1000,version:'1.2.2',installed:'1.2.2',busy:false}
 response.engine={version:'3.4.3',installed:'3.4.3',busy:false}
 controls.sync(response)
-controls.editRoom(null)
+await controls.editRoom(null)
 assert.equal(nodes.runtimeEngine.value,'lua')
 assert.equal(nodes.optionJit.disabled,false)
 nodes.runtimeEngine.value='jit'
@@ -194,7 +194,7 @@ nodes.runtimeEngine.onchange()
 nodes.jitFallback.checked=false
 await nodes.roomForm.onsubmit({preventDefault(){}})
 assert.ok(calls.at(-1)[1].body.startsWith('commit\nstrict\n0\n'))
-controls.editRoom({id:1,rev:"abc",name:"已有房间",jit:true,fallback:false,jitOptions:"00101"})
+await controls.editRoom({id:1,rev:"abc",name:"已有房间",jit:true,fallback:false,jitOptions:"00101"})
 assert.equal(nodes.runtimeEngine.value,'jit')
 assert.equal(nodes.jitFallback.checked,false)
 assert.equal(nodes.jitCompile,undefined)
@@ -226,7 +226,7 @@ nodes.closeMonitor.onclick()
 assert.equal(nodes.roster.children.length,0)
 console.log('Player monitor OK')
 controls.sync({rooms:[room],workshop:{items:[{id:'1',requires:['2','3']},{id:'2',requires:['3'],ready:true},{id:'3',ready:true}]}})
-controls.editRoom({...room,phase:'',caves:true,modsM:['1'],modsC:['2']})
+await controls.editRoom({...room,phase:'',caves:true,modsM:['1'],modsC:['2']})
 await nodes.roomForm.onsubmit({preventDefault(){}})
 assert.match(nodes.formError.textContent,/补齐前置/)
 console.log('Workshop dependencies OK')
@@ -239,7 +239,7 @@ const modeOverrides={
  wilderness:{spawnmode:'scatter',basicresource_regrowth:'always',ghostenabled:'none',ghostsanitydrain:'none',resettime:'none'}
 }
 for(const [mode,overrides] of Object.entries(modeOverrides)){
- controls.editRoom({...room,phase:'',mode,caves:true})
+ await controls.editRoom({...room,phase:'',mode,caves:true})
  const checked=new Set()
  for(const shard of ['M','C'])for(const page of ['rule','gen']){
    nodes['tab'+shard].onclick()
@@ -287,7 +287,7 @@ for(const lockM of [true,false]){
     ['endless','wilderness','spawnmode=scatter'],
     ['wilderness','endless','spawnmode=fixed']
   ]){
-    controls.editRoom({...room,phase:'',mode:initial,lockM,caves:true,worldM:custom})
+    await controls.editRoom({...room,phase:'',mode:initial,lockM,caves:true,worldM:custom})
     nodes.tabReview.onclick()
     const before=preview.worldM
     assert.equal(before.split(',').length,custom.split(',').length)
@@ -303,12 +303,12 @@ for(const lockM of [true,false]){
   }
 }
 controls.sync({rooms:[room],workshop:{items:[{id:'42',ready:true}]}})
-controls.editRoom({...room,phase:'',modsM:['42'],modsC:['42'],modOptions:{shared:{42:{count:3}}}})
+await controls.editRoom({...room,phase:'',modsM:['42'],modsC:['42'],modOptions:{shared:{42:{count:3}}}})
 await nodes.roomForm.onsubmit({preventDefault(){}})
 assert.deepEqual(JSON.parse(calls.at(-1)[1].body.split('\n')[2]),{shared:{42:{count:3}}})
 console.log('Mode round trips and compact mod options OK')
 const worldRoom={...room,phase:'',lockM:true,caves:true,worldM:'world_size=huge'}
-controls.editRoom(worldRoom)
+await controls.editRoom(worldRoom)
 nodes.tabM.onclick()
 assert.equal(nodes.worldJumps.children[0].textContent,'全局')
 assert.equal(nodes.worldGrid.children[1].title,'specialevent')
@@ -352,7 +352,7 @@ assert.match(nodes.worldFeedback.textContent,/取值/)
 response={rooms:[room],nextPort:10999}
 await nodes.roomForm.onsubmit({preventDefault(){}})
 assert(calls.at(-1)[1].body.startsWith('commit\nworld\nworld_size=huge\nearthquakes=never\n'))
-controls.editRoom({...worldRoom,worldM:'world_size=huge,autumn=shortseason',mode:'endless'})
+await controls.editRoom({...worldRoom,worldM:'world_size=huge,autumn=shortseason',mode:'endless'})
 nodes.tabM.onclick()
 const rule=key=>nodes.worldGrid.children.find(n=>n.title===key).lastChild.children[1].value
 assert.equal(rule('portalresurection'),'always')
@@ -362,7 +362,7 @@ controls.applyPreset({worldM:'',worldC:''},preview.draftId)
 assert.equal(preview.worldM,'world_size=huge')
 await nodes.roomForm.onsubmit({preventDefault(){}})
 assert.match(calls.at(-1)[1].body,/world_size=huge,autumn=default/)
-controls.editRoom(worldRoom)
+await controls.editRoom(worldRoom)
 await uploadWorld({world_size:'huge'})
 assert.doesNotMatch(nodes.worldFeedback.textContent,/取值/)
 Object.assign(nodes.deleteRoom,{showModal(){this.open=true},close(){this.open=false;this.onclose()}})
@@ -379,7 +379,7 @@ response={rooms:[],globalRev:'',nextPort:10999}
 await nodes.deleteForm.onsubmit({preventDefault(){}})
 assert.equal(calls.findLast(([url,o])=>url.endsWith('rooms')&&o.method==='POST')[1].body,'delete\n1\nabc\n松林小屋')
 assert.equal(nodes.deleteRoom.open,false)
-controls.editRoom(null)
+await controls.editRoom(null)
 assert.match(nodes.portNote.textContent,/10999.*11000/)
 nodes.roomName.value='未保存的房间'
 nodes.roomDesc.value='未保存的描述'
@@ -391,7 +391,7 @@ for(const id of ['tabM','tabC','tabReview','tabRoom']){
   assert.equal(nodes.roomDesc.value,'未保存的描述')
 }
 nodes.tabM.onclick()
-nodes.discard.onclick()
+await nodes.discard.onclick()
 assert.equal(nodes.editor.hidden,true)
 console.log('Delete, ports and tab switching OK')
 const now=Math.floor(Date.now()/1000)

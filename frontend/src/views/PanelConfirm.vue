@@ -3,13 +3,13 @@ import {ref,nextTick,onBeforeUnmount} from 'vue'
 import {NDialog,NButton} from 'naive-ui'
 const layer=ref<HTMLDialogElement>()
 type Tone='warning'|'error'|'info'
-const question=ref<{title:string,body:string,action:string,tone:Tone}>()
+const question=ref<{title:string,body:string,action:string,tone:Tone,cancel:string}>()
 let respond:((answer:boolean)=>void)|undefined
-function ask(title:string,body:string,action:string,tone:Tone='warning'){
+function ask(title:string,body:string,action:string,tone:Tone='warning',cancel='取消'){
   if(respond)return Promise.resolve(false)
   return new Promise<boolean>(resolve=>{
     respond=resolve
-    question.value={title,body,action,tone}
+    question.value={title,body,action,tone,cancel}
     nextTick(()=>{
       if(respond!==resolve)return
       if(!layer.value?.isConnected)return finish()
@@ -27,7 +27,7 @@ function finish(answer=false){
   resolve?.(answer)
 }
 onBeforeUnmount(()=>finish())
-defineExpose({ask,dismiss:()=>finish()})
+defineExpose({ask,dismiss:(title?:string)=>{if(!title||question.value?.title===title)finish()}})
 </script>
 <template>
   <dialog ref="layer" class="panel-confirm" aria-labelledby="question-title" aria-describedby="question-body"
@@ -36,7 +36,7 @@ defineExpose({ask,dismiss:()=>finish()})
       <template #header><span id="question-title">{{ question.title }}</span></template>
       <div id="question-body">{{ question.body }}</div>
       <template #action>
-        <NButton data-cancel autofocus @click="finish()">取消</NButton>
+        <NButton data-cancel autofocus @click="finish()">{{question.cancel}}</NButton>
         <NButton :type="question.tone==='error'?'error':'primary'" @click="finish(true)">{{ question.action }}</NButton>
       </template>
     </NDialog>

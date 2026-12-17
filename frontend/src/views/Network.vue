@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import {inject,computed,watch,onMounted,onBeforeUnmount,ref} from 'vue'
+import {inject,computed,watch,onMounted,onBeforeUnmount,ref,nextTick} from 'vue'
+import {onBeforeRouteLeave} from 'vue-router'
+import {confirmDiscard,usePageRefresh,useUnsavedChanges} from '../interactions'
 import {NSelect,NButton,NInput,NSwitch,NCheckbox} from 'naive-ui'
 import {Activity,Globe,Server,KeyRound,ArrowRight,SlidersHorizontal,ShieldCheck} from '@lucide/vue'
 import {postRoom} from '../api'
@@ -19,6 +21,8 @@ const state=computed(()=>saved.value.proxy?'指定代理':saved.value.enabled?'�
 const schemes=['http','socks5','socks5h']
 const scheme=ref('http'),host=ref(''),port=ref(''),auth=ref(false),user=ref(''),password=ref('')
 const testing=ref(false),result=ref(''),problem=ref('')
+const readError=ref(''),saving=ref(false),form=ref<HTMLElement>()
+const invalid=ref<'dns'|'proxy'|'key'>()
 const proxy=computed(()=>{
   const h=host.value.trim(),p=port.value.trim()
   if(!h&&!p)return ''
@@ -51,6 +55,33 @@ function validateProxy(){
     throw Error('请填写代理主机和有效端口（1–65535）')
   if(auth.value&&(!user.value.trim()||(!password.value&&!reuse.value)))throw Error('请填写代理用户名和密码')
 }
+function validIP(text:string){
+  if(text.includes(':')&&/^[\da-f:.]+$/i.test(text)){
+    try{return !!new URL('http://['+text+']/').hostname}catch{return false}
+  }
+  const parts=text.split('.')
+  return parts.length===4&&parts.every(p=>/^(0|[1-9]\d{0,2})$/.test(p)&&Number(p)<=255)
+}
+function activeDNS(){
+  // Inactive fields must not block a save or replace a working resolver
+  // with an incomplete custom address.
+  if(proxy.value||!cfg.value.enabled)return saved.value.dns||'smart'
+  if(dns.value!=='custom')return dns.value
+  const address=custom.value.trim()
+  if(!validIP(address))throw Error('自定义 DNS 需要 IPv4 或 IPv6 地址')
+  return address
+}
+async function locateError(message:string){
+  invalid.value=message.includes('DNS')?'dns':/密钥|API Key/.test(message)?'key':/代理/.test(message)?'proxy':undefined
+  if(!invalid.value)return
+  await nextTick()
+  const area=form.value?.querySelector<HTMLElement>('[data-field="'+invalid.value+'"]')
+  const inputs=Array.from(area?.querySelectorAll<HTMLInputElement>('input:not(:disabled):not([readonly])')??[])
+  const target=inputs.find(e=>!e.value)||inputs[0]
+  target?.focus({preventScroll:true})
+  const anchor=target??area
+  anchor?.scrollIntoView({block:'center'})
+}
 async function testProxy(){
   if(testing.value||busy.value||!proxy.value)return
   result.value='';problem.value='';testing.value=true
@@ -69,52 +100,85 @@ async function testProxy(){
   }catch(e){problem.value=(e as Error).message}
   finally{testing.value=false}
 }
-const dirty=computed(()=>password.value!==''||auth.value!==!!saved.value.hasProxyPassword||(auth.value&&user.value!==saved.value.proxyUser)||JSON.stringify({...cfg.value,proxy:proxy.value,dns:dns.value==='custom'?custom.value.trim():dns.value})!==JSON.stringify(saved.value)||key.value!==''||clearKey.value)
-let timer:ReturnType<typeof setTimeout>|undefined,disposed=false
+const dirty=computed(()=>password.value!==''||auth.value!==!!saved.value.hasProxyPassword||
+  (auth.value&&user.value!==saved.value.proxyUser)||proxy.value!==saved.value.proxy||
+  cfg.value.enabled!==saved.value.enabled||cfg.value.interval!==saved.value.interval||cfg.value.failover!==saved.value.failover||
+  (dns.value==='custom'?custom.value.trim():dns.value)!==saved.value.dns||key.value!==''||clearKey.value)
+watch([proxy,user,auth,password,key,clearKey,dns,custom,()=>cfg.value.enabled],()=>{
+  if(invalid.value){invalid.value=undefined;error.value=''}
+})
+let timer:ReturnType<typeof setTimeout>|undefined,disposed=false,revision=0
+let pending:Promise<void>|undefined,submission:Promise<void>|undefined
+function schedule(delay:number){
+  clearTimeout(timer)
+  if(!disposed)timer=setTimeout(()=>load(),delay)
+}
 function apply(v:Config){
   saved.value={...v};cfg.value={...v};key.value='';clearKey.value=false
   dns.value=modes.includes(v.dns)?v.dns:'custom'
   custom.value=dns.value==='custom'?v.dns:''
   if(v.proxy)fillProxy(v.proxy)
-  else {host.value='';port.value=''}
+  else {scheme.value='http';host.value='';port.value=''}
   auth.value=!!v.hasProxyPassword;user.value=v.proxyUser??'';password.value=''
   result.value='';problem.value=''
   ready.value=true
   conflict.value=false
+  invalid.value=undefined
+  error.value=note.value=''
 }
 function monitor(v:{services:Service[],running:boolean}){
   rows.value=v.services;running.value=v.running
-  clearTimeout(timer)
-  if(!disposed)timer=setTimeout(()=>load(false),v.running?1200:15000)
+  readError.value=''
+  schedule(v.running?1200:15000)
 }
-async function load(first:boolean){
-  if(busy.value)return
+function load(){
+  if(disposed||busy.value)return
+  return pending??=read(false).finally(()=>{pending=undefined})
+}
+async function read(reset:boolean){
+  const turn=++revision
+  clearTimeout(timer)
   try{
     const v=await postRoom('catalog\nnetwork')
-    if(disposed||busy.value)return
-    if(first){
-      apply(v.config)
-      error.value=note.value=''
-    }else if(v.config.rev!==saved.value.rev){
+    if(disposed||turn!==revision)return
+    if(reset||!ready.value)apply(v.config)
+    else if(v.config.rev!==saved.value.rev){
       if(dirty.value||testing.value)conflict.value=true
       else apply(v.config)
     }
     monitor(v)
-  }catch(e){error.value=(e as Error).message;running.value=false}
+  }catch{
+    if(disposed||turn!==revision)return
+    readError.value='网络状态暂时不可用，'+(ready.value?'保留上次结果，':'')+'稍后自动重试。'
+    schedule(5000)
+  }
 }
 async function reloadSettings(){
+  if(busy.value||testing.value)return
   if(dirty.value&&!await controls.requestConfirm('重新载入网络设置','此页未保存的修改将被舍弃，已保存的设置不受影响。','重新载入'))return
-  if(!disposed)await load(true)
+  if(disposed)return
+  busy.value=true
+  try{await read(true)}finally{busy.value=false}
+}
+async function discard(){
+  if(!dirty.value||busy.value||testing.value)return
+  if(conflict.value)return reloadSettings()
+  if(await confirmDiscard(controls.requestConfirm,'网络设置')&&!disposed)apply(saved.value)
+}
+function saveSettings(){
+  if(!submission)submission=run(true).finally(()=>{submission=undefined})
+  return submission
 }
 async function run(save:boolean){
-  if(busy.value)return
-  busy.value=true;error.value='';note.value=''
+  if(busy.value||testing.value||running.value||!ready.value||conflict.value||dirty.value!==save)return
+  busy.value=true;saving.value=save;error.value='';note.value=''
+  revision++
   clearTimeout(timer)
   try{
     if(save){
+      const d=activeDNS()
       validateProxy()
-      const d=dns.value==='custom'?custom.value.trim():dns.value
-      if(!d||/[\r\n]/.test(d+proxy.value+key.value))throw Error('请检查 DNS、代理和密钥格式')
+      if(key.value&&!/^[\da-f]{32}$/i.test(key.value.trim()))throw Error('Steam Web API Key 应为 32 位十六进制字符')
       const v=await postRoom(['catalog','configure',saved.value.rev,proxy.value,clearKey.value?'':key.value.trim()||'keep',cfg.value.enabled?'1':'0',d,String(cfg.value.interval),cfg.value.failover?'1':'0',credentials.value].join('\n'))
       apply(v.config);monitor(v);note.value='已保存。下一次查询会重新选择线路。'
     }else{
@@ -123,10 +187,20 @@ async function run(save:boolean){
   }catch(e){
     error.value=(e as Error).message
     if(error.value.includes('网络设置已被其他页面修改'))conflict.value=true
-    if(!disposed)timer=setTimeout(()=>load(false),5000)
-  }finally{busy.value=false}
+    else if(save)void locateError(error.value)
+    schedule(5000)
+  }finally{busy.value=false;saving.value=false}
 }
-onMounted(()=>load(true))
+usePageRefresh(load)
+useUnsavedChanges(()=>dirty.value)
+onBeforeRouteLeave(async()=>{
+  if(submission){
+    await submission
+    if(error.value||dirty.value)return false
+  }
+  return !dirty.value||confirmDiscard(controls.requestConfirm,'网络设置')
+})
+onMounted(load)
 onBeforeUnmount(()=>{disposed=true;clearTimeout(timer)})
 </script>
 <template>
@@ -136,15 +210,15 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(timer)})
         <h2><Activity :size="21"/> {{state}}</h2>
         <p>{{saved.proxy?(saved.proxy.startsWith('socks5://')?'NAS 解析 · SOCKS5':'由指定代理解析并连接'):saved.enabled?displayDNS(saved.dns):'系统 DNS'}} · {{saved.interval?'每 '+saved.interval+' 分钟检测':'仅手动检测'}}</p>
       </div>
-      <NButton type="primary" :disabled="!ready||busy||dirty" :loading="running" @click="run(false)">{{running?'正在检测':'检测 NAS 网络'}}</NButton>
+      <NButton type="primary" :disabled="!ready||busy||dirty||testing||conflict" :loading="running" @click="run(false)">{{running?'正在检测':'检测 NAS 网络'}}</NButton>
     </article>
-    <p v-if="error&&!conflict" role="alert" class="warn">{{error}} <button v-if="!ready" @click="load(true)">重试</button></p>
+    <div v-if="readError" role="alert" class="line warn">{{readError}} <NButton size="small" :disabled="busy" @click="load()">重试网络状态</NButton></div>
+    <p v-if="error&&!dirty&&!conflict" role="alert" class="warn">{{error}}</p>
     <div v-if="conflict" class="line warn" role="alert">
       其他页面已修改网络设置，本页草稿已保留。请重新载入最新设置后再编辑。
       <NButton size="small" :disabled="busy||testing" @click="reloadSettings">重新载入设置</NButton>
     </div>
     <p v-else-if="dirty">请先保存设置，再按新配置检测。</p>
-    <p v-else-if="note" role="status">{{note}}</p>
     <div class="services">
       <article v-for="(row,i) in rows" :key="row.label">
         <div class="line">
@@ -165,7 +239,7 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(timer)})
         <small v-if="row.at">上次检测 {{new Date(row.at*1000).toLocaleString()}}</small>
       </article>
     </div>
-    <article v-if="ready" class="settings">
+    <article v-if="ready" ref="form" class="settings">
       <h2>工坊连接设置</h2>
       <small>仅用于创意工坊查询，不影响 SteamCMD 下载、浏览器图片加载或 NAS 系统网络。</small>
       <div class="groups">
@@ -184,8 +258,9 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(timer)})
             <NSelect v-model:value="dns" aria-label="DNS 解析方式" class="network-picker" :disabled="!!proxy||!cfg.enabled||busy"
               :options="[...modes.map(value=>({value,label:displayDNS(value)})),{label:'自定义 DNS',value:'custom'}]"/>
           </div>
-          <label v-if="dns==='custom'" class="custom-dns">DNS 服务器 IP
+          <label v-if="dns==='custom'" class="custom-dns" data-field="dns">DNS 服务器 IP
             <NInput v-model:value="custom" placeholder="IPv4 或 IPv6" :disabled="!!proxy||!cfg.enabled||busy"/>
+            <small v-if="invalid==='dns'" class="warn" role="alert">{{error}}</small>
           </label>
           <div class="setting">
             <div>定期健康检查<small>{{saved.hasKey?'检测物品详情和关键词 API':'检测物品详情 API'}}</small></div>
@@ -195,7 +270,7 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(timer)})
         </section>
         <section aria-label="代理与密钥">
           <h3><ShieldCheck :size="19"/>代理与密钥</h3>
-          <div class="credential proxy-fields">
+          <div class="credential proxy-fields" data-field="proxy">
             <div class="line"><span>代理地址</span>
               <NButton size="small" :disabled="busy||testing||!proxy" @click="host='';port='';auth=false;user=''">清空代理</NButton>
             </div>
@@ -215,26 +290,32 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(timer)})
               <small>请通过 HTTPS 填写，仅使用可信代理。更换地址或用户名需重新输入密码。</small>
             </template>
             <small v-else-if="saved.hasProxyPassword" class="warn">保存后将移除代理凭据。</small>
+            <small v-if="invalid==='proxy'" class="warn" role="alert">{{error}}</small>
             <div class="line">
               <NButton size="small" :loading="testing" :disabled="busy||!proxy" @click="testProxy">测试连接</NButton>
               <small v-if="problem" role="alert" class="warn">{{problem}}</small>
               <small v-else role="status">{{result||'使用当前填写的代理，不保存设置'}}</small>
             </div>
           </div>
-          <div class="credential">
+          <div class="credential" data-field="key">
             <label><span>Steam Web API Key <small class="badge" :class="{active:saved.hasKey&&!clearKey}">{{clearKey?'待移除':saved.hasKey?'已配置':'未配置'}}</small></span>
               <NInput type="password" autocomplete="off" :disabled="busy||clearKey" v-model:value="key" :placeholder="clearKey?'保存后移除密钥':saved.hasKey?'留空保留原密钥':'输入 32 位密钥'"/>
             </label>
+            <small v-if="invalid==='key'" class="warn" role="alert">{{error}}</small>
             <small>名称搜索和热门排行需要密钥。请通过 HTTPS 填写，密钥保存在应用私有目录。</small>
             <NCheckbox v-if="saved.hasKey" v-model:checked="clearKey" :disabled="busy||!!key.trim()">移除已保存的密钥</NCheckbox>
           </div>
         </section>
       </div>
-      <div class="line foot">
+      <div class="line foot" :class="{changed:dirty}">
         <RouterLink to="/mods">返回模组管理 <ArrowRight :size="16"/></RouterLink>
-        <div class="line">
-          <small v-if="dirty" role="status" :class="{warn:clearKey}">{{clearKey?'保存后将无法按名称搜索或查看排行':'有未保存的更改'}}</small>
-          <NButton type="primary" :disabled="busy||testing||!dirty||running||conflict" @click="run(true)">保存网络设置</NButton>
+        <div class="line actions">
+          <small v-if="conflict" class="warn">设置已变化，请重新载入</small>
+          <small v-else-if="error&&dirty" role="status" class="warn">{{invalid?'保存失败，请检查标记的字段':error}}</small>
+          <small v-else-if="dirty" role="status" :class="{warn:clearKey}">{{saving?'正在保存…':clearKey?'保存后将无法按名称搜索或查看排行':'有未保存的更改'}}</small>
+          <small v-else-if="note" role="status">{{note}}</small>
+          <NButton :disabled="!dirty||busy||testing" @click="discard">取消修改</NButton>
+          <NButton type="primary" :loading="saving" :disabled="busy||testing||!dirty||running||conflict" @click="saveSettings">保存网络设置</NButton>
         </div>
       </div>
     </article>
@@ -262,7 +343,7 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(timer)})
 .badge.active{color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent)}
 .endpoint,.login-fields{display:grid;gap:8px;grid-template-columns:126px minmax(0,1fr) 84px}
 .login-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
-.proxy-fields .warn{margin:0}
+.groups .warn,.foot .warn{margin:0}
 .proxy-fields{container-type:inline-size}
 @container (max-width:420px){
   .endpoint{grid-template-columns:minmax(0,1fr) 84px}
@@ -275,19 +356,28 @@ onBeforeUnmount(()=>{disposed=true;clearTimeout(timer)})
   .groups section{padding:14px 14px 2px}
   .setting:has(.network-picker){align-items:stretch;flex-direction:column;gap:6px}
   .settings .setting .network-picker{width:100%}
-  .foot>.line{justify-content:flex-end;flex:1 0 auto;max-width:100%}
+  .foot>.line{max-width:100%}
+  .foot .actions small{width:100%}
+  .foot .actions :deep(.n-button){padding-inline:10px}
 }
 label{min-width:0}
 p,small{color:var(--sub)}
 small{display:block;font-size:13px}
 h3{font-weight:650;font-size:16px}
-a,b,summary,button{color:var(--accent);cursor:pointer}
+a,b,summary{color:var(--accent);cursor:pointer}
 b{font-size:13px;cursor:default}
 strong,.warn{display:block;margin:14px 0}
 strong{font-size:22px;font-variant-numeric:tabular-nums}
 strong small{display:inline;font-weight:400}
 .warn{color:var(--warn)}
 .node,.foot{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+.foot .actions{justify-content:flex-end;flex:1 1 auto}
+.foot.changed{position:sticky;bottom:0;background:var(--card);padding-block:10px;z-index:2}
+.foot a{min-height:34px}
+@container(max-width:620px){
+  .foot.changed>a{display:none}
+  .foot.changed .actions{width:100%}
+}
 details{margin-bottom:12px}
 @media(max-width:820px){.network article{padding:16px}}
 </style>

@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import {computed,inject,onBeforeUnmount,ref,watch} from 'vue'
+import {onBeforeRouteLeave} from 'vue-router'
 import {NButton,NSelect,NTabs,NTab} from 'naive-ui'
 import {Archive,Download,HardDrive,ShieldCheck,Upload,ArrowRightLeft,History,CalendarClock,LockKeyhole,LockKeyholeOpen} from '@lucide/vue'
 import {usePanel} from '../stores/panel'
 import {controlsKey} from '../management/context'
 import {postRoom} from '../api'
 import {panelFetch} from '../gateway'
+import {confirmDiscard,usePageRefresh,useUnsavedChanges} from '../interactions'
+import MoreActions from './MoreActions.vue'
 
 interface Backup {id:string; at:number; bytes:number; auto:boolean; kind?:string; master:boolean; caves:boolean; broken?:boolean; damaged?:boolean;importIssue?:string;locked?:boolean}
 interface Plan {hours:number;keep:number;next:number;rev:string;last?:number;message?:string;error?:string;failed?:boolean;repairable?:boolean}
@@ -14,8 +17,11 @@ const selected=ref<number>()
 const room=computed(()=>panel.rooms.find(r=>r.id===selected.value)??panel.rooms[0])
 const active=computed(()=>!!room.value?.phase&&room.value.phase!=='failed')
 const items=ref<Backup[]>([]),task=ref(''),message=ref(''),error=ref('')
-const sending=ref(false),ready=ref(false),uploading=ref(false),failed=ref(false)
-const blocked=computed(()=>!!task.value||sending.value||!ready.value||uploading.value)
+const sending=ref(false),ready=ref(false),saving=ref(false),failed=ref(false)
+const transfer=ref<''|'upload'|'submit'>('')
+const transferError=ref('')
+const transferLabel=computed(()=>transfer.value==='submit'?'正在提交导入，等待服务器确认…':'正在上传，请保持页面打开…')
+const blocked=computed(()=>!!task.value||sending.value||!ready.value||!!transfer.value||saving.value)
 const format=(bytes:number)=>bytes>=1073741824?(bytes/1073741824).toFixed(2)+' GiB':bytes>=1048576?(bytes/1048576).toFixed(1)+' MiB':Math.ceil(bytes/1024)+' KiB'
 const stamp=(at:number)=>new Date(at*1000).toLocaleString('zh-CN',{hour12:false})
 const when=(b:Backup)=>b.broken?'记录损坏':stamp(b.at)
@@ -38,10 +44,11 @@ const usage=computed(()=>{
 })
 const tab=ref('list'),file=ref<HTMLInputElement>(),count=ref(1)
 const plan=ref<Plan>(),baseline=ref<Plan>(),hours=ref(3),keep=ref(24)
-const dirty=computed(()=>hours.value!==baseline.value?.hours||keep.value!==baseline.value?.keep)
+const dirty=computed(()=>!!baseline.value&&(hours.value!==baseline.value.hours||keep.value!==baseline.value.keep))
 const conflict=computed(()=>!!baseline.value&&plan.value?.rev!==baseline.value.rev)
 const unreadable=computed(()=>!!plan.value?.error&&plan.value.repairable===false)
 const notice=ref('')
+watch(dirty,changed=>{if(changed)notice.value=''})
 const summary=(p:Plan)=>p.error?'计划异常':p.hours?'每 '+p.hours+' 小时 · 保留 '+p.keep+' 份':'未启用'
 const nextTime=(p:Plan)=>p.next?'下次 '+stamp(p.next):'等待首次调度'
 function useLatest(){
@@ -50,16 +57,44 @@ function useLatest(){
   hours.value=plan.value.hours
   keep.value=plan.value.keep
 }
+const discardPlan=()=>confirmDiscard(controls.requestConfirm,'备份计划')
+async function resetPlan(){
+  const r=room.value
+  if(r&&dirty.value&&await discardPlan()&&current(r)&&!saving.value){useLatest();error.value=''}
+}
+async function chooseRoom(id:number){
+  const r=room.value
+  if(!r||id===r.id||saving.value||transfer.value)return
+  if(dirty.value&&!await discardPlan())return
+  if(current(r)&&panel.rooms.some(v=>v.id===id))selected.value=id
+}
 const snapshots=ref<{number:string;at:number;bytes:number}[]>([])
 const from=ref<number>(),sources=ref<Backup[]>([]),sourceNote=ref('')
 const others=computed(()=>panel.rooms.filter(r=>r.id!==room.value?.id))
 const options=(ns:number[],label:(n:number)=>string)=>ns.map(value=>({value,label:label(value)}))
 const retention=options(Array.from({length:50},(_,i)=>i+1),n=>n+' 份')
 let version=0,timer:number|undefined,sourceSeq=0,disposed=false
-async function load(op='list',key=''){
+let pending:Promise<void>|undefined
+function scheduleRefresh(){
   clearTimeout(timer)
-  const r=room.value,seq=++version
-  if(!r||uploading.value)return
+  if(!disposed)timer=window.setTimeout(()=>load(),task.value?1100:15000)
+}
+function load(op='list',key=''){
+  if(disposed||transfer.value||!room.value)return Promise.resolve()
+  if(pending)return pending
+  const seq=++version
+  pending=request(op,key,seq).finally(()=>{
+    if(seq!==version)return
+    pending=undefined
+    sending.value=false
+    scheduleRefresh()
+  })
+  return pending
+}
+async function request(op:string,key:string,seq:number){
+  clearTimeout(timer)
+  const r=room.value
+  if(!r)return
   sending.value=true
   error.value=''
   try{
@@ -83,30 +118,32 @@ async function load(op='list',key=''){
     if(typeof data.schedule?.rev!=='string'||!data.schedule.rev)throw Error('无法读取计划版本，请确认面板已升级并刷新。')
     if(plan.value?.rev!==data.schedule.rev)notice.value=''
     plan.value=data.schedule
-    const saved=!error.value&&(op==='schedule'||op==='repair')
+    const saved=!error.value&&(op==='schedule'||op==='repair')&&
+      hours.value===plan.value?.hours&&keep.value===plan.value?.keep&&!plan.value?.error
     // Keep the draft's original version while polling. A newer plan must
     // never silently grant an old browser tab permission to overwrite it.
     if(!baseline.value||!dirty.value||saved)useLatest()
     ready.value=true
     if(saved)notice.value=op==='repair'?'备份计划已重建。':'备份计划已保存。'
-    if(!error.value&&(op==='import'||op==='migrate'))tab.value='list'
+    if(!error.value&&op==='migrate')tab.value='list'
   }catch(e){
     if(seq===version){error.value=(e as Error).message;ready.value=false}
-  }finally{
-    if(seq===version){
-      sending.value=false
-      timer=window.setTimeout(()=>load(),task.value?1100:15000)
-    }
   }
 }
-watch(()=>[room.value?.id,room.value?.rev].join('/'),()=>{
-  ready.value=false;items.value=[];task.value='';message.value='';failed.value=false;from.value=undefined
-  plan.value=baseline.value=undefined
+watch([()=>room.value?.id,()=>room.value?.rev],([id],[old])=>{
+  version++;clearTimeout(timer);pending=undefined;sending.value=false
+  ready.value=false
   notice.value=''
-  count.value=1;snapshots.value=[];sources.value=[];sourceNote.value=''
+  if(id!==old){
+    selected.value=id
+    transferError.value=''
+    items.value=[];task.value='';message.value='';failed.value=false;from.value=undefined
+    plan.value=baseline.value=undefined
+    count.value=1;snapshots.value=[]
+  }
   void load()
 },{immediate:true})
-onBeforeUnmount(()=>{disposed=true;version++;sourceSeq++;clearTimeout(timer)})
+onBeforeUnmount(()=>{disposed=true;version++;sourceSeq++;clearTimeout(timer);uploadController?.abort()})
 function current(r:{id:number;rev:string}){
   return !disposed&&room.value?.id===r.id&&room.value.rev===r.rev
 }
@@ -119,7 +156,10 @@ async function savePlan(){
   }else if(hours.value&&keep.value<p.keep){
     if(!await controls.requestConfirm('减少保留数量','「'+r.name+'」下次成功生成定时备份时，将只保留最近 '+keep.value+' 份未锁定的定时备份。请先锁定重要记录。','确认减少','warning'))return
   }
-  if(current(r)&&!conflict.value&&plan.value?.rev===p.rev&&!blocked.value)void load(p.error?'repair':'schedule',key)
+  if(!current(r)||conflict.value||plan.value?.rev!==p.rev||blocked.value||key!==[hours.value,keep.value,p.rev].join(':'))return
+  saving.value=true
+  try{await load(p.error?'repair':'schedule',key)}
+  finally{saving.value=false}
 }
 async function lockBackup(b:Backup){
   const r=room.value
@@ -129,7 +169,7 @@ async function lockBackup(b:Backup){
 }
 async function askBackup(b:Backup,op:'restore'|'delete'){
   const r=room.value
-  if(!r)return
+  if(!r||blocked.value||(op==='delete'&&b.locked))return
   const restore=op==='restore'
   const body='「'+r.name+'」 · '+when(b)+'\n'+(restore?
     '将恢复'+worlds(b)+'的进度。当前进度会先自动备份，备份中没有的世界进度会被清除。房间配置和模组保持不变。':
@@ -137,43 +177,118 @@ async function askBackup(b:Backup,op:'restore'|'delete'){
   if(await controls.requestConfirm(restore?'恢复世界进度':'删除备份',body,restore?'确认恢复':'永久删除','error')
     &&current(r)&&!blocked.value&&items.value.some(v=>v.id===b.id&&(restore?!v.broken&&!v.damaged&&!active.value:!v.locked)))void load(op,b.id)
 }
+let uploadController:AbortController|undefined
+let leaveDecision:Promise<boolean>|undefined,submission:Promise<boolean>|undefined
+useUnsavedChanges(()=>dirty.value||saving.value||!!transfer.value)
+onBeforeRouteLeave(async()=>{
+  if(leaveDecision)return false
+  if(transfer.value==='upload'){
+    const body='离开后将放弃本次上传，存档不会导入。'+(dirty.value?'备份计划的未保存修改也会丢失。':'')
+    leaveDecision=controls.requestConfirm('放弃上传？',body,'放弃并离开','warning','继续上传')
+    try{
+      if(!await leaveDecision)return false
+      uploadController?.abort()
+      return true
+    }finally{leaveDecision=undefined}
+  }
+  // A submitted import cannot be recalled. Wait for the daemon to acknowledge
+  // ownership of the file, then let navigation proceed without waiting for extraction.
+  if(transfer.value==='submit'&&!await submission)return false
+  if(saving.value){await pending;if(error.value||dirty.value)return false}
+  return !dirty.value||await discardPlan()
+})
 async function upload(){
   const input=file.value,r=room.value,f=input?.files?.[0]
   if(!input||!r||!f)return
   input.value=''
-  if(!f.size||f.size>512*1024*1024){error.value='请选择非空且不超过 512 MiB 的压缩包';return}
-  uploading.value=true;error.value='';clearTimeout(timer)
+  if(!f.size||f.size>512*1024*1024){transferError.value='请选择非空且不超过 512 MiB 的压缩包';return}
+  if(pending)await pending
+  if(!current(r)||blocked.value){transferError.value='房间状态已变化，请重新选择存档。';return}
+  transfer.value='upload';transferError.value=error.value=notice.value='';clearTimeout(timer)
+  const controller=uploadController=new AbortController()
+  const timeout=window.setTimeout(()=>controller.abort(),610000)
+  let key=''
+  let accepted=false
   try{
-    const response=await panelFetch('/app/dstpanel/api/archive/upload',{method:'POST',headers:{'X-DST-Action':'rooms','Content-Type':'application/octet-stream'},body:f,redirect:'manual',signal:AbortSignal.timeout(610000)})
+    const response=await panelFetch('/app/dstpanel/api/archive/upload',{method:'POST',headers:{'X-DST-Action':'rooms','Content-Type':'application/octet-stream'},body:f,redirect:'manual',signal:controller.signal})
     if(!response.headers.get('content-type')?.includes('application/json'))throw Error('上传失败，请检查登录状态和网关上传大小限制')
     const data=await response.json()
-    if(!response.ok||!data.key)throw Error(data.error||'上传失败')
+    if(!response.ok||typeof data.key!=='string'||!/^[a-f0-9]{32}$/.test(data.key))throw Error(data.error||'上传失败')
+    clearTimeout(timeout)
+    key=data.key
+    // If the upload finishes with a leave prompt open, hold the ticket until
+    // the decision is final. Never start the import behind that prompt.
+    if((leaveDecision&&await leaveDecision)||controller.signal.aborted)return
     if(!current(r))throw Error('目标房间已变化，未导入')
-    uploading.value=false
-    await load('import',data.key)
-  }catch(e){if(!disposed)error.value=(e as Error).message}
-  finally{uploading.value=false}
+    transfer.value='submit'
+    submission=postRoom(['archive',r.id,r.rev,'import',key].join('\n')).then(result=>{
+      if(current(r)){task.value=result.task||'导入';tab.value='list'}
+      return true
+    },e=>{
+      if(current(r))transferError.value='未确认导入。'+(e as Error).message+'，请刷新备份记录后再试。'
+      return false
+    })
+    accepted=await submission
+  }catch(e){if(!disposed)transferError.value=controller.signal.aborted?'上传已中止，请重新选择存档。':(e as Error).message}
+  finally{
+    clearTimeout(timeout)
+    uploadController=undefined
+    submission=undefined
+    transfer.value=''
+    if(key&&!accepted){
+      const rev=panel.rooms.find(v=>v.id===r.id)?.rev??r.rev
+      // A lost connection or a ticket already claimed by a worker may reject
+      // this cleanup. The inbox also expires abandoned uploads server-side.
+      void postRoom(['archive',r.id,rev,'discard-upload',key].join('\n')).catch(()=>{})
+    }
+    if(accepted||!ready.value)void load()
+    else scheduleRefresh()
+  }
 }
-async function readSource(){
-  const seq=++sourceSeq,r=others.value.find(v=>v.id===from.value)
-  sources.value=[];sourceNote.value=''
-  if(!r)return
-  sourceNote.value='正在读取备份…'
-  try{
-    const data=await postRoom(['archive',r.id,r.rev,'list',''].join('\n'))
+const source=computed(()=>others.value.find(v=>v.id===from.value))
+const sourceReady=ref(false)
+let sourcePending:Promise<void>|undefined
+function readSource(){
+  const r=source.value
+  if(disposed||!r)return
+  if(sourcePending)return sourcePending
+  const seq=++sourceSeq
+  sourceReady.value=false
+  if(!sources.value.length)sourceNote.value='正在读取备份…'
+  sourcePending=postRoom(['archive',r.id,r.rev,'list',''].join('\n')).then(data=>{
     if(seq!==sourceSeq)return
     sources.value=data.items.filter((b:Backup)=>!b.broken&&!b.damaged)
+    sourceReady.value=true
     sourceNote.value=sources.value.length?'':'来源房间暂无可用备份，请先为它创建一份备份。'
-  }catch(e){if(seq===sourceSeq)sourceNote.value=(e as Error).message}
+  }).catch(e=>{
+    if(seq===sourceSeq)sourceNote.value='来源备份读取失败，已暂停复制。'+(e as Error).message
+  }).finally(()=>{if(seq===sourceSeq)sourcePending=undefined})
+  return sourcePending
 }
-watch(from,readSource)
+watch([from,()=>source.value?.rev],()=>{
+  sourceSeq++;sourcePending=undefined;sourceReady.value=false
+  sources.value=[];sourceNote.value=''
+  if(!source.value)from.value=undefined
+  else void readSource()
+})
+function refreshLists(){return Promise.all([load(),readSource()])}
+usePageRefresh(async panelRequest=>{
+  await panelRequest
+  if(!disposed)await refreshLists()
+})
 async function migrate(b:Backup){
-  const r=room.value,src=others.value.find(s=>s.id===from.value)
-  if(r&&src&&await controls.requestConfirm('复制存档到当前房间','从「'+src.name+'」复制 '+when(b)+' 的备份到「'+r.name+'」。两边现有进度均不改变。','复制备份')&&current(r))void load('migrate',src.id+':'+b.id)
+  const r=room.value,src=source.value
+  if(!r||!src||!sourceReady.value||blocked.value)return
+  if(!await controls.requestConfirm('复制存档到当前房间','从「'+src.name+'」复制 '+when(b)+' 的备份到「'+r.name+'」。两边现有进度均不改变。','复制备份'))return
+  if(!current(r)||blocked.value||!sourceReady.value||source.value?.id!==src.id||source.value.rev!==src.rev||!sources.value.some(v=>v.id===b.id)){
+    error.value='来源备份或目标房间已变化，请刷新后重试。'
+    return
+  }
+  void load('migrate',src.id+':'+b.id)
 }
 async function rewind(){
   const r=room.value,n=count.value
-  if(r&&await controls.requestConfirm('确认游戏回档','「'+r.name+'」会先备份磁盘上的进度，再向地面提交回退 '+n+' 次保存的请求。在线玩家可能断线，未保存的进度无法保留。','提交回档','error')&&current(r))void load('rewind',String(n))
+  if(r&&await controls.requestConfirm('确认游戏回档','「'+r.name+'」会先备份磁盘上的进度，再向地面提交回退 '+n+' 次保存的请求。在线玩家可能断线，未保存的进度无法保留。','提交回档','error')&&current(r)&&!blocked.value&&room.value?.phase==='running')void load('rewind',String(n))
 }
 </script>
 <template>
@@ -183,10 +298,10 @@ async function rewind(){
     <article class="summary">
       <div class="row">
         <div class="picker"><label>当前房间</label>
-          <NSelect aria-label="选择房间" :disabled="uploading" :value="room.id" :options="panel.rooms.map(r=>({label:r.name,value:r.id}))" @update:value="selected=$event"/>
+          <NSelect aria-label="选择房间" :disabled="!!transfer||saving" :value="room.id" :options="panel.rooms.map(r=>({label:r.name,value:r.id}))" @update:value="chooseRoom"/>
         </div>
         <div class="actions">
-          <NButton :disabled="sending||uploading" @click="load()">刷新列表</NButton>
+          <NButton :disabled="sending||!!transfer" @click="refreshLists()">刷新列表</NButton>
           <NButton type="primary" :disabled="blocked||(active&&room.phase!=='running')" :loading="!!task" @click="load('create')">
             <template #icon><Archive :size="17"/></template>{{task?'正在'+task:'立即备份'}}
           </NButton>
@@ -217,7 +332,7 @@ async function rewind(){
       <p>{{active?'可备份已写入磁盘的进度。恢复备份需先正常停服。':'备份包含地面和洞穴已有进度，包括已停用的洞穴。'}} 不含房间配置、服务器令牌和模组文件。</p>
       <p v-if="items.length>=500" class="warn">已达到 500 份上限。手动备份、导入和迁移需要空位。定时和保护备份需要有同类未锁定的记录可供轮换。</p>
       <p v-if="error" role="alert" class="warn">{{error}}</p>
-      <p v-else-if="uploading||task||notice||message&&message!==plan?.message" role="status" :class="{warn:failed&&!uploading&&!task&&!notice}">{{uploading?'正在上传，请保持页面打开…':task?'正在'+task+'，可离开此页面。':notice||message}}</p>
+      <p v-else-if="transfer||task||(tab!=='plan'&&notice)||(!notice&&message&&message!==plan?.message)" role="status" :class="{warn:failed&&!transfer&&!task&&!notice}">{{transfer?transferLabel:task?'正在'+task+'，可离开此页面。':notice||message}}</p>
     </article>
     <NTabs v-model:value="tab" type="line" animated>
       <NTab name="list">本地备份 · {{items.length}}</NTab><NTab name="transfer">导入与迁移</NTab>
@@ -258,8 +373,8 @@ async function rewind(){
             {{b.locked?'解锁':'锁定'}}
           </NButton>
           <a :href="'/app/dstpanel/backup/'+room.id+'/'+b.id" download><Download :size="16"/>下载</a>
+          <MoreActions label="更多备份操作" action="删除备份" :disabled="blocked||b.locked" @select="askBackup(b,'delete')"/>
           <NButton size="small" :disabled="active||blocked||b.broken||b.damaged" @click="askBackup(b,'restore')">恢复</NButton>
-          <NButton size="small" type="error" secondary :disabled="blocked||b.locked" :title="b.locked?'请先解锁该备份':undefined" @click="askBackup(b,'delete')">删除</NButton>
         </div>
       </div>
     </article>
@@ -267,8 +382,9 @@ async function rewind(){
       <article>
         <div class="row"><h2><Upload/> 导入压缩包</h2>
           <input ref="file" hidden type="file" accept=".zip,.tar.gz,.tgz" @change="upload"/>
-          <NButton type="primary" :disabled="blocked" :loading="uploading" @click="file?.click()">选择存档</NButton>
+          <NButton type="primary" :disabled="blocked" :loading="!!transfer" @click="file?.click()">{{transfer==='upload'?'正在上传':transfer==='submit'?'正在提交导入':'选择存档'}}</NButton>
         </div>
+        <p v-if="transferError" role="alert" class="warn">{{transferError}}</p>
         <p>支持 ZIP、tar.gz，最大 512 MiB。请打包一个房间，保留 Master/save 或 Caves/save 目录结构。</p>
         <p>仅将世界进度添加到「{{room.name}}」的本地备份。请核对世界范围和模组，停服后点击「恢复」生效。</p>
       </article>
@@ -277,7 +393,7 @@ async function rewind(){
           <div class="picker" v-if="others.length"><NSelect v-model:value="from" placeholder="选择来源房间" aria-label="来源房间" :options="others.map(r=>({label:r.name,value:r.id}))"/></div>
         </div>
         <p>{{!others.length?'创建第二个房间后即可在房间间迁移存档。':sourceNote||'复制所选备份到「'+room.name+'」，保留原房间。需要在本地备份中恢复才能生效。'}}</p>
-        <div v-for="b in sources" :key="b.id" class="row record"><div><strong>{{when(b)}}</strong><small>{{worlds(b)}} · {{format(b.bytes)}}</small></div><NButton :disabled="blocked" @click="migrate(b)">复制到当前房间</NButton></div>
+        <div v-for="b in sources" :key="b.id" class="row record"><div><strong>{{when(b)}}</strong><small>{{worlds(b)}} · {{format(b.bytes)}}</small></div><NButton :disabled="blocked||!sourceReady" @click="migrate(b)">复制到当前房间</NButton></div>
       </article>
     </template>
     <article v-else-if="tab==='history'">
@@ -290,26 +406,29 @@ async function rewind(){
       <div v-for="s in snapshots" :key="s.number" class="row record"><strong>{{stamp(s.at)}}</strong><small>地面快照 #{{s.number}} · {{format(s.bytes)}}</small></div>
     </article>
     <article v-else-if="plan&&!unreadable" class="backup-plan">
-      <div class="row"><h2><CalendarClock/> 定时备份</h2>
-        <NButton type="primary" :disabled="blocked||conflict||(!dirty&&!plan.error)" @click="savePlan">{{plan.error?'重建计划':'保存计划'}}</NButton>
-      </div>
+      <h2><CalendarClock/> 定时备份</h2>
       <p>按房间独立执行，无需打开面板。存档没有变化时跳过本次定时备份。</p>
       <div v-if="conflict" role="alert" class="row issue">
         <span>计划已在其他页面更改，当前草稿尚未保存。请载入最新计划后重新调整。</span>
-        <NButton size="small" :disabled="!ready||sending" @click="useLatest();error=''">载入最新计划</NButton>
+        <NButton size="small" :disabled="!ready||sending||!!transfer" @click="resetPlan">载入最新计划</NButton>
       </div>
       <p v-else-if="plan.error" class="warn">下方是重建草稿，确认重建前不会执行。原计划文件会保留。</p>
       <div class="settings">
-        <label>备份间隔<NSelect aria-label="备份间隔" v-model:value="hours" :disabled="conflict" :options="options([0,1,3,6,12,24],n=>n?'每 '+n+' 小时':'关闭')"/></label>
-        <label>保留数量<NSelect aria-label="保留数量" v-model:value="keep" :disabled="conflict" :options="retention" :virtual-scroll="false"/></label>
+        <label>备份间隔<NSelect aria-label="备份间隔" v-model:value="hours" :disabled="conflict||saving||!!transfer" :options="options([0,1,3,6,12,24],n=>n?'每 '+n+' 小时':'关闭')"/></label>
+        <label>保留数量<NSelect aria-label="保留数量" v-model:value="keep" :disabled="conflict||saving||!!transfer" :options="retention" :virtual-scroll="false"/></label>
       </div>
-      <p v-if="dirty&&!conflict&&!plan.error" class="warn">有未保存的更改</p>
       <dl class="policy">
         <div><dt>定时备份</dt><dd>{{hours?'保留最近 '+keep+' 份':'关闭后保留现有记录'}}</dd></div>
         <div><dt>恢复前保护、回档前保护</dt><dd>各保留最近 5 份</dd></div>
         <div><dt>手动、导入、迁移、已锁定</dt><dd>不自动清理</dd></div>
       </dl>
       <small>新备份写入并通过校验后才清理同类旧记录。锁定的备份不占轮换名额，仍计入房间总数。</small>
+      <div class="actions plan-actions">
+        <span v-if="notice&&!saving" role="status">{{notice}}</span>
+        <span v-else-if="dirty&&!saving&&!conflict" class="warn">{{error||'有未保存的更改'}}</span>
+        <NButton :disabled="!dirty||conflict||saving||!!transfer" @click="resetPlan">取消修改</NButton>
+        <NButton type="primary" :disabled="blocked||conflict||(!dirty&&!plan.error)" :loading="saving" @click="savePlan">{{saving?'正在保存':plan.error?'重建计划':'保存计划'}}</NButton>
+      </div>
     </article>
   </template>
 </div>
@@ -328,6 +447,9 @@ h2 svg{width:20px;color:var(--accent)}
 .facts strong{display:block;font-size:18px;margin-top:4px;font-variant-numeric:tabular-nums}
 .row,.picker,.actions,.identity,a{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .row{justify-content:space-between;gap:16px}
+.row>.actions{margin-left:auto;justify-content:flex-end}
+.plan-actions{justify-content:flex-end;border-top:1px solid var(--line);padding-top:16px;margin-top:18px}
+.plan-actions>span{margin-right:auto;font-size:14px;overflow-wrap:anywhere}
 .picker{width:min(100%,360px)}
 .picker :deep(.n-select){flex:1;min-width:130px}
 .usage,.issue,.policy{border-radius:var(--dst-radius-group);padding:12px 16px;margin:12px 0;background:var(--bg)}
@@ -353,5 +475,6 @@ a{gap:5px;font-size:14px;margin-right:6px}
   .facts>div:first-child{grid-column:1/-1}
   .facts strong{font-size:16px}
   .actions{gap:8px}
+  .plan-actions>span{flex-basis:100%}
 }
 </style>

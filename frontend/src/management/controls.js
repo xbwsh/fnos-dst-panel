@@ -1,7 +1,8 @@
 import {fetchCatalog} from './catalog'
-import {panelFetch} from '../gateway'
+import {panelFetch,sessionExpired} from '../gateway'
+import {confirmDiscard} from '../interactions'
 
-export function bindControls(root,catalogText,showEditor,refresh,requestConfirm,readRoomPassword,presentPreview){
+export function bindControls(root,catalogText,showEditor,refresh,requestConfirm,readRoomPassword,presentPreview,dismissConfirm){
 const el=id=>root.getElementById(id),put=(id,v)=>el(id).textContent=v
 let editing=null,roomSeq=0,saving=false
 let globalRev='',openedRev='',sharedCount=0
@@ -25,10 +26,65 @@ function viewMonitor(r){
  el('roster').replaceChildren()
  el('monitor').showModal()
  const row=()=>{const node=document.createElement('div');node.className='entry row';return node}
- async function update(){
+ let latest,confirming='',pending='',submittedAt=0,checking=false,signature='',reading
+ const buttons=new Map()
+ const active=()=>turn===monitorSeq&&el('monitor').open
+ function reason(id){
+   if(!latest?.complete)return '玩家名单尚未同步，请稍后重试。'
+   if(!latest.roster.some(p=>p.id===id))return '该玩家已离开，无需踢出。'
+   return ''
+ }
+ function syncButtons(){
+   for(const [id,kick] of buttons){
+     kick.disabled=!!(!latest?.complete||checking||pending)
+     kick.textContent=pending===id?'等待同步':'踢出'
+   }
+   if(confirming&&reason(confirming)){
+     put('playerNotice',reason(confirming))
+     confirming=''
+     dismissConfirm?.('踢出玩家')
+   }
+ }
+ async function kickPlayer(p){
+   if(!active()||confirming||checking||pending||reason(p.id))return
+   confirming=p.id
+   const confirmed=await requestConfirm('踢出玩家','「'+r.name+'」中的 '+p.name+'（'+p.id+'）将断开连接。','踢出玩家','error')
+   if(!active()||confirming!==p.id)return
+   confirming=''
+   if(!confirmed)return
+   checking=true
+   syncButtons()
+   try{
+     // A confirmation can outlive a roster. Re-read the same room revision
+     // before submitting, even if the next periodic refresh is not due yet.
+     await update()
+     if(!active())return
+     if(reason(p.id))return put('playerNotice',reason(p.id))
+     await runtimeRequest(r,'kick:'+p.id)
+     if(!active())return
+     pending=p.id
+     submittedAt=Date.now()
+     put('playerNotice','已提交踢出请求，请等待列表同步。')
+   }catch(e){if(active())put('playerNotice',e.message)}
+   finally{checking=false;if(active())syncButtons()}
+ }
+ function update(){
+   if(reading)return reading
+   clearTimeout(monitorTimer)
+   return reading=readRoster().finally(()=>{
+     reading=null
+     if(active())monitorTimer=setTimeout(update,2200)
+   })
+ }
+ async function readRoster(){
    try{
      const data=await roomsApi(['runtime',r.id,r.rev,'players'].join('\n'),'players')
-     if(turn!==monitorSeq)return
+     if(!active())return
+     latest=data
+     if(pending&&data.complete&&(reason(pending)||Date.now()-submittedAt>12000)){
+       put('playerNotice',reason(pending)?'该玩家已离开。':'该玩家仍在名单中，请核对后再操作。')
+       pending=''
+     }
      el('shards').replaceChildren(...data.shards.map(x=>{
        const node=row()
        node.textContent=shardName(x.world)+' · CPU '+cpuText(x.cpu)+' · 内存 '+rssText(x.rss)
@@ -37,53 +93,81 @@ function viewMonitor(r){
      }))
      put('onlineTitle','在线玩家'+(data.complete?'  '+data.roster.length+' / '+r.players:''))
      put('playerStatus',!data.shards.length?'暂无运行中的分片':!data.complete?'等待同步 · '+data.shards.filter(x=>!x.fresh).map(x=>shardName(x.world)).join('、'):data.roster.length?'已同步':'当前无人在线')
+     const next=JSON.stringify(data.roster)
+     if(signature===next)return
+     signature=next
+     buttons.clear()
      el('roster').replaceChildren(...data.roster.map(p=>{
        const node=row(),info=document.createElement('div'),desc=document.createElement('small'),kick=document.createElement('button')
        info.textContent=p.name||p.id
        desc.textContent=[shardName(p.world),p.role||'未知角色',p.id].join(' · ')
        info.append(desc)
        kick.className='sub'
-       kick.textContent='踢出'
-       kick.disabled=!data.complete
-       kick.onclick=async()=>{
-         if(!await requestConfirm('踢出玩家','「'+r.name+'」中的 '+p.name+'（'+p.id+'）将断开连接。','踢出玩家','error')||turn!==monitorSeq)return
-         kick.disabled=true
-         try{await runtimeRequest(r,'kick:'+p.id);if(turn===monitorSeq)put('playerNotice','已提交踢出请求，请等待列表同步。')}
-         catch(e){if(turn===monitorSeq)put('playerNotice',e.message)}
-       }
+       buttons.set(p.id,kick)
+       kick.onclick=()=>kickPlayer(p)
        node.append(info,kick)
        return node
      }))
-   }catch(e){if(turn===monitorSeq){el('roster').replaceChildren();el('shards').replaceChildren();put('playerStatus',e.message)}}
-   if(turn===monitorSeq)monitorTimer=setTimeout(update,2200)
+   }catch(e){
+     latest=null
+     if(active())put('playerStatus',e.message+' 名单暂不可用，将自动重试。')
+   }finally{if(active())syncButtons()}
  }
  update()
 }
 function runtimeRequest(r,op){return roomsApi(['runtime',r.id,r.rev,op].join('\n'),op==='logs')}
 function viewLog(r){
  const turn=++logSeq
+ const pre=el('output'),follow=el('follow'),resume=el('resumeLog')
+ let latest=[],unread=0,changed=false
  put('logTitle',r.name+' · 房间日志')
  put('logState','正在读取…')
  put('output','')
- el('follow').checked=true
+ follow.checked=true
+ resume.hidden=true
  el('live').showModal()
+ function draw(){
+   resume.hidden=follow.checked
+   if(!follow.checked){
+     resume.textContent=(changed?'日志已更新 · ':unread?'新增 '+unread+' 行 · ':'')+'回到最新'
+     return
+   }
+   changed=false
+   unread=0
+   const text=latest.join('\n')||'暂无本次启动日志'
+   if(pre.textContent!==text)pre.textContent=text
+   pre.scrollTop=pre.scrollHeight
+ }
+ follow.onchange=draw
+ resume.onclick=()=>{follow.checked=true;draw();pre.focus()}
  async function update(){
    try{
      const data=await runtimeRequest(r,'logs')
      if(turn!==logSeq)return
      put('logState',phaseText(data.phase)+' · Master 地面 / Caves 洞穴')
-     const pre=el('output')
-     const top=pre.scrollTop
-     pre.textContent=data.logs.join('\n')||'暂无本次启动日志'
-     pre.scrollTop=el('follow').checked?pre.scrollHeight:top
+     if(!follow.checked&&!pre.textContent){
+       pre.textContent=data.logs.join('\n')||'暂无本次启动日志'
+     }else if(!follow.checked){
+       // Only the tail is available. Count overlapping windows, otherwise
+       // report a change without guessing how many lines rolled out.
+       let overlap=Math.min(latest.length,data.logs.length)
+       while(overlap&&!latest.slice(-overlap).every((line,i)=>line===data.logs[i]))overlap--
+       if(!overlap&&latest.length)changed=true
+       unread+=data.logs.length-overlap
+     }
+     latest=data.logs
+     draw()
    }catch(e){if(turn===logSeq)put('logState',e.message)}
    if(turn===logSeq)logTimer=setTimeout(update,2000)
  }
  update()
 }
 el('closeLive').onclick=()=>el('live').close()
-el('live').onclose=()=>{++logSeq;clearTimeout(logTimer);put('output','')}
-let steamData,scanning=''
+el('live').onclose=()=>{
+ ++logSeq;clearTimeout(logTimer);put('output','')
+ el('follow').onchange=el('resumeLog').onclick=null
+}
+let steamData,scanning='',steamFailures=0,steamStamp='',steamRequest
 function showUpdates(){
  const d=steamData,g=d?.game,j=engines.jit.data,s=engines.star.data,u=d?.updates||{}
  const checks=[]
@@ -114,7 +198,7 @@ function showUpdates(){
    const check=el(key+'Refresh')
    const install=el(key==='steam'?'install':key+'Install')
    const manual=el(key+'Manual')
-   check.disabled=!!(scanning||checking||busy||(engine?engine.pending:posting))
+   check.disabled=!!(scanning||checking||busy||(engine?engine.pending:posting||steamFailures))
    check.setAttribute('aria-busy',String(checking))
    check.textContent=checking?'检查中…':failed?'重新检查':'检查更新'
    manual.hidden=!ready||(engine&&state==='new')
@@ -122,7 +206,10 @@ function showUpdates(){
    install.hidden=!!(checking||busy||(ready&&state!=='new'))
    install.className=''
    if(ready)install.textContent='立即更新'
-   if(!busy||checking){
+   if(!engine&&steamFailures){
+     put(badge,'状态过期')
+     el(badge).setAttribute('data-state','warn')
+   }else if(!busy||checking){
      put(badge,label)
      el(badge).setAttribute('data-state',state)
    }else el(badge).setAttribute('data-state','busy')
@@ -145,7 +232,8 @@ function showUpdates(){
  const summary=[count&&count+' 项可更新',pending&&pending+' 项待检查',issues&&issues+' 项需处理'].filter(Boolean)
  put('updateSummary',waiting?'正在检查更新…':!d||!j.version?'正在读取组件信息':summary.join(' · ')||(checks.length?(checks.includes('local')?'未发现可用更新':'已安装组件均为最新'):'尚未安装组件'))
  put('scanHint',waiting?'正在查询公开版本，不影响运行中的房间。':count?'建议先保存并停止房间，再更新对应组件。':!checks.length?'先安装 SteamCMD，再安装专服。LuaJIT 为可选组件。':'同时检查专服、SteamCMD、JIT2 和 StarveJIT，检查不会启动安装任务。')
- el('scanAll').disabled=!!(waiting||j.busy||s.busy||engines.jit.pending||engines.star.pending||posting||!j.version)
+ if(steamFailures)put('updateSummary','无法读取组件状态')
+ el('scanAll').disabled=!!(steamFailures||waiting||j.busy||s.busy||engines.jit.pending||engines.star.pending||posting||!j.version)
  put('scanText',waiting?'检查中…':'检查全部更新')
 }
 async function scan(key){
@@ -299,6 +387,7 @@ function sync({rooms:list,globalRev:rev,engine,starEngine,nextPort:port,workshop
 }
 async function roomsApi(body,logs=false){
  const opts={credentials:'same-origin',redirect:'manual',cache:'no-store'}
+ if(logs===true||logs==='players')opts.signal=AbortSignal.timeout(12000)
  if(body!==undefined)Object.assign(opts,{method:'POST',headers:{'X-DST-Action':'rooms','Content-Type':'text/plain;charset=UTF-8'},body})
  const resp=await panelFetch('/app/dstpanel/api/rooms',opts)
  if(!resp.headers.get('content-type')?.includes('application/json'))throw Error('请重新登录飞牛管理员账号')
@@ -328,8 +417,13 @@ function manageToken(){
  el('globalDialog').showModal()
 }
 el('globalDialog').onclose=()=>el('globalForm').reset()
-el('globalDialog').oncancel=e=>{if(saving)e.preventDefault()}
-el('cancelGlobal').onclick=()=>el('globalDialog').close()
+async function closeGlobal(){
+ if(saving)return
+ if(el('globalValue').value&&!await confirmDiscard(requestConfirm,'全局令牌'))return
+ el('globalDialog').close()
+}
+el('globalDialog').oncancel=e=>{e.preventDefault();void closeGlobal()}
+el('cancelGlobal').onclick=closeGlobal
 el('clearGlobal').onclick=()=>saveDefault(true)
 el('globalForm').onsubmit=e=>{e.preventDefault();return saveDefault(false)}
 async function saveDefault(clear){
@@ -442,7 +536,11 @@ function modFields(container,id,fields){
  if(!modSelection.has(id)||!fields.length)return
  const head=document.createElement('div'),reset=document.createElement('button')
  reset.type='button';reset.className='sub';reset.textContent='恢复默认'
- reset.onclick=()=>{
+ reset.disabled=!Object.keys(modOptions[id]||{}).length
+ reset.onclick=async()=>{
+   const draft=draftId
+   if(!await requestConfirm('恢复模组默认参数',modLabel(id)+' 的自定义参数将从草稿中移除，保存房间后生效。','恢复默认'))return
+   if(draft!==draftId||!draftOpen||saving||!modSelection.has(id))return
    delete modOptions[id]
    modFields(container,id,fields)
  }
@@ -467,6 +565,7 @@ function modFields(container,id,fields){
      const opts=modOptions[id]??={}
      if(!select.value)delete opts[f.key]
      else opts[f.key]=select.value==='old'?current:f.options[Number(select.value)].value
+     reset.disabled=!Object.keys(opts).length
    }
    label.append(select);grid.append(label)
  }
@@ -495,13 +594,30 @@ el('includeMods').onclick=()=>{
 }
 function modsPrefix(){
  const missing=missingMods()
- if(missing.length)throw Error('请在模组设置中补齐前置 · '+missing[0].label)
- if(modSelection.size>128)throw Error('每个房间最多选择 128 个模组，请在模组设置中减少勾选。')
+ if(missing.length||modSelection.size>128){
+   if(tab!=='Mods')showTab('Mods')
+   el('tabMods').scrollIntoView?.({inline:'nearest',block:'nearest'})
+   el('modPanel').scrollTop=0
+   throw Error(missing.length?'请在模组设置中补齐前置 · '+missing[0].label:'每个房间最多选择 128 个模组，请在模组设置中减少勾选。')
+ }
  if(!modSelection.size&&!editing?.modsM?.length&&!editing?.modsC?.length)return ''
  const ids=[...modSelection]
  const shared=Object.fromEntries(ids.filter(id=>Object.keys(modOptions[id]||{}).length).map(id=>[id,modOptions[id]]))
  const list=ids.join(',')
  return 'modopts\n'+JSON.stringify({shared})+'\nmodset\n'+list+'\n'+list+'\n'
+}
+function modLabel(id){
+ const name=modInfo.get(id)?.name?.trim()||modLibrary.find(m=>m.id===id)?.name?.trim()
+ return name&&name!==id?name+'（'+id+'）':'工坊 ID '+id
+}
+async function confirmModChanges(){
+ const cleared=Object.keys(modOptions).filter(id=>!modSelection.has(id)&&Object.keys(modOptions[id]).length)
+ const merge=mergeNotice?mergeNotice+'保存后两个世界将使用当前勾选和参数，原有的分开设置将被替换。':''
+ if(cleared.length){
+   const warning='停用后，以下 '+cleared.length+' 个模组的自定义参数将被清除。取消并重新启用可保留参数。\n'+cleared.map(modLabel).join('\n')
+   return requestConfirm('停用模组并清除参数',[warning,merge].filter(Boolean).join('\n\n'),'清除并保存','error')
+ }
+ return !merge||requestConfirm('合并地面和洞穴模组',merge,'合并并保存')
 }
 // Keep option controls mounted while Workshop names and thumbnails arrive.
 const modCards=new Map(),modInfo=new Map()
@@ -767,7 +883,35 @@ function renderWorld(){
 }
 for(const t of ['Room','M','C','Mods','Review'])el('tab'+t).onclick=()=>showTab(t)
 el('caves').onchange=()=>{el('tabC').disabled=!el('caves').checked}
-el('roomName').oninvalid=()=>showTab('Room')
+const requiredFields=['roomName','roomToken']
+function clearInvalid(id){
+ el(id).removeAttribute('aria-invalid')
+ put(id+'Error','')
+}
+for(const id of requiredFields)el(id).oninput=()=>clearInvalid(id)
+function validateRoom(){
+ // Native validation cannot focus a field in another tab. Check constraints
+ // before submission, reveal the first invalid field, then move focus to it.
+ let first
+ for(const id of requiredFields){
+   clearInvalid(id)
+   const input=el(id)
+   if(input.disabled||input.value.trim()||id==='roomToken'&&!input.required)continue
+   input.setAttribute('aria-invalid','true')
+   put(id+'Error',id==='roomName'?'请填写房间名称。':'请填写独立令牌，或改选其他令牌方式。')
+   first??=input
+ }
+ if(!first){
+   first=el('roomForm').querySelector?.('input:invalid,select:invalid,textarea:invalid')
+   if(!first)return true
+   put('formError',first.validationMessage)
+ }
+ if(tab!=='Room')showTab('Room')
+ el('tabRoom').scrollIntoView?.({inline:'nearest',block:'nearest'})
+ first.focus({preventScroll:true})
+ first.scrollIntoView?.({block:'center',inline:'nearest'})
+ return false
+}
 el('generation').onclick=()=>showTab(tab,'gen')
 el('rules').onclick=()=>showTab(tab)
 el('worldSearch').oninput=el('worldGroup').onchange=renderWorld
@@ -816,7 +960,7 @@ el('worldFile').onchange=async e=>{
    importWorld(data)
  }catch(e){put('worldFeedback',e instanceof SyntaxError?'JSON 格式错误':e.message)}
 }
-let passwordSeq=0
+let passwordSeq=0,originalPassword=''
 function revealPassword(visible){
  el('roomPass').type=visible?'text':'password'
  const eye=el('passEye')
@@ -827,14 +971,14 @@ el('passEye').onclick=()=>revealPassword(el('roomPass').type==='password')
 async function fillPassword(r){
  const seq=++passwordSeq,input=el('roomPass')
  revealPassword(true)
- input.value=''
+ originalPassword=input.value=''
  input.placeholder=r?.locked?'正在读取密码…':'选填，留空公开'
  input.disabled=el('saveRoom').disabled=!!r?.locked
  if(!r?.locked)return
  try{
    const value=await readRoomPassword(r)
    if(seq!==passwordSeq)return
-   input.value=value
+   originalPassword=input.value=value
    input.placeholder='保存后免密加入'
    input.disabled=el('saveRoom').disabled=false
  }catch{
@@ -843,7 +987,22 @@ async function fillPassword(r){
    put('formError','房间密码读取失败，请关闭编辑页并刷新后重试。')
  }
 }
-let draftOpen=false
+let draftOpen=false,baseline=''
+// The baseline only lives as long as the open editor. Never persist the
+// password or token, or include view-only search and filter fields.
+function roomSnapshot(){
+ const options=Object.entries(modOptions).filter(([,values])=>Object.keys(values).length)
+   .map(([id,values])=>[id,Object.entries(values).sort(([a],[b])=>a.localeCompare(b))])
+ return JSON.stringify([
+   ...['roomName','roomDesc','roomMode','players','tokenMode','runtimeEngine'].map(id=>el(id).value),
+   ...['caves','pause','pvp','autoRestart','jitFallback'].map(id=>el(id).checked),
+   changes('M'),changes('C'),[...modSelection].sort(),options
+ ])
+}
+function editorDirty(){
+ return !!(el('globalDialog').open&&el('globalValue').value)||draftOpen&&(
+   !!el('roomToken').value||el('roomPass').value!==originalPassword||baseline!==roomSnapshot())
+}
 function modDraft(){
  if(!draftOpen)return null
  return {id:editing?.id,rev:editing?.rev,name:el('roomName').value||'新建房间',caves:el('caves').checked,
@@ -851,6 +1010,7 @@ function modDraft(){
 }
 /** @param {ReturnType<typeof import('./library').planChange>} [plan] */
 function openMods(r,plan){
+ if(saving)return
  if(!draftOpen)editRoom(r)
  if(plan){
    for(const id of plan.changes.M){
@@ -864,6 +1024,7 @@ function editRoom(r){
  draftOpen=true
  editing=r
  el('roomForm').reset()
+ requiredFields.forEach(clearInvalid)
  put('formError','')
  put('roomTitle',r?'编辑房间':'新建房间')
  el('roomName').value=r?.name||''
@@ -891,6 +1052,7 @@ function editRoom(r){
  put('globalOption',globalRev?'全局令牌':'全局令牌（未配置）')
  mode.value=own?'own':globalRev&&(!r||r.shared)?'global':'later'
  mode.onchange=()=>{
+   clearInvalid('roomToken')
    const active=mode.value==='own'
    el('ownLabel').hidden=!active
    inputToken.disabled=!active
@@ -903,29 +1065,58 @@ function editRoom(r){
  put('portNote',r?'地面端口 '+r.port+'，预留洞穴端口 '+(r.port+1)+'。修改名称不改变端口。' :nextPort?'预计分配 UDP 地面 '+nextPort+'、洞穴 '+(nextPort+1)+'。关闭洞穴也会预留端口，最终以保存结果为准。':'当前没有可用的房间编号。')
  el('roomFields').scrollTop=0
  initWorld(r)
+ baseline=roomSnapshot()
  showEditor(true)
  el('roomName').focus()
 }
-function closeEditor(){
+async function openEditor(r,configure=false){
+ if(saving||draftOpen&&!await closeEditor())return
+ editRoom(r)
+ if(!configure)return
+ const mode=el('tokenMode')
+ mode.value=globalRev?'global':'own'
+ mode.onchange()
+ const draft=draftId
+ requestAnimationFrame(()=>{
+   if(draft!==draftId||el('editor').hidden)return
+   const target=mode.value==='own'?el('roomToken'):root.host.querySelector('[data-field="tokenMode"] [tabindex]')
+   target?.focus({preventScroll:true})
+   target?.scrollIntoView({block:'center',inline:'nearest'})
+ })
+}
+function resetEditor(){
  presentPreview?.(null)
  resetModQuery()
  draftOpen=false
  ++passwordSeq
- el("roomPass").value=""
+ baseline=originalPassword=el('roomPass').value=el('roomToken').value=''
  showEditor(false)
  el('roomForm').reset()
  editing=null
 }
+async function closeEditor(){
+ if(saving)return false
+ const draft=draftId
+ if(editorDirty()&&!await confirmDiscard(requestConfirm,'房间配置'))return false
+ if(draft!==draftId||saving)return false
+ resetEditor()
+ return true
+}
 el('close').onclick=el('discard').onclick=closeEditor
 root.addEventListener('keydown',e=>{
- if(e.key==='Escape'&&!el('editor').hidden&&!saving&&e.target.type!=='search'&&e.target.tagName!=='SELECT')closeEditor()
+ if(e.key!=='Escape'||e.repeat||e.isComposing||e.defaultPrevented||el('editor').hidden||saving||e.target.type==='search'||e.target.tagName==='SELECT')return
+ // The same key must not trigger the browser's cancel event on the newly
+ // opened confirmation dialog.
+ e.preventDefault()
+ void closeEditor()
 })
 el('roomForm').onsubmit=async e=>{
  e.preventDefault()
  if(saving||el('roomPass').disabled)return
+ put('formError','')
+ if(!validateRoom())return
  const mode=el('tokenMode').value
  const token=mode==='own'?el('roomToken').value.trim():''
- if(mode==='own'&&!token&&(!editing?.token||editing.shared))return put('formError','请填写独立令牌')
  if(editing?.token&&!editing.shared&&mode!=='own'&&!await requestConfirm('移除独立令牌','保存后将删除此房间原有的独立令牌。','移除并保存','error'))return
  const pass=el('roomPass').value
  const fields=[editing?.id||0,editing?.rev||'',el('roomName').value.trim(),el('roomDesc').value.trim(),el('roomMode').value,el('players').value,...['pvp','pause','caves'].map(k=>el(k).checked),pass?'set':editing?.locked?'clear':'keep',pass,mode==='global'?'global':mode==='later'?'clear':token?'set':'keep',token]
@@ -938,9 +1129,9 @@ el('roomForm').onsubmit=async e=>{
    const strict=!el('jitFallback').checked
    const engine=selected==='starvejit'?(strict?'starvejit-strict\n':'starvejit\n'):selected==='jit'?(strict?'strict\n':'jit\n'):''
    const body=modsPrefix()+worldPrefix()+engine+(el('autoRestart').checked?'auto\n':'')+fields.join('\n')
-   if(mergeNotice&&!await requestConfirm('合并地面和洞穴模组',mergeNotice+'保存后两个世界将使用当前勾选和参数，原有的分开设置将被替换。','合并并保存'))return
+   if(!await confirmModChanges())return
    await roomsApi('commit\n'+body,'commit')
-   closeEditor()
+   resetEditor()
    void refresh()
  }catch(err){put('formError',err.message)}
  finally{
@@ -978,18 +1169,26 @@ function renderCancel(kind,active,control){
  const button=el(kind+'Cancel')
  button.hidden=!active||!control?.id.startsWith(kind+'-')
  if(button.hidden){button.onclick=null;return}
- button.disabled=!control.canCancel
+ button.disabled=posting||!control.canCancel
  button.textContent=control.cancelling?'正在取消…':control.canCancel?'取消任务':'正在收尾…'
  if(control.cancelling){
    put(kind==='game'?'gameBadge':'badge','正在取消')
    put(kind==='game'?'gameActivity':'activity','正在停止任务并保留可复用文件，请稍候。')
  }
  button.onclick=()=>{
-   if(button.disabled)return
+   if(button.disabled||posting||steamFailures||steamData?.control?.id!==control.id)return
    button.disabled=true
    button.textContent='正在取消…'
    return loadSteam('cancel',control.id)
  }
+}
+// Treat stage changes, retries and repeated errors as the same task. A user
+// who closed the log should only see it expand again for a new task.
+const logTasks=new Map()
+function autoOpenLog(id,active,failed,task){
+ const last=logTasks.get(id)
+ if(active&&(!last||last==='error'||(task&&last!==true&&last!==task))||failed&&last===undefined)el(id).open=true
+ logTasks.set(id,active?task||true:failed?'error':false)
 }
 el('region').onchange=()=>put('regionNote',el('region').value==='auto'?'由 Steam 按网络环境选择下载地区。':'向 Steam 请求中国大陆下载地区，实际节点由 Steam 分配。失败后自动切换一次。')
 function renderGame(g){
@@ -1015,7 +1214,7 @@ function renderGame(g){
    if(!gameReady)put('gameInstall','重试安装')
  }
  put('gameHistory',g.logs.map(logLine).join('\n')||'暂无任务')
- if(active||error)el('gameLog').open=true
+ autoOpenLog('gameLog',active,error,steamData.control?.id)
 }
 function renderSteam(d){
  const wasRunning=running
@@ -1062,7 +1261,7 @@ function renderSteam(d){
  }
  renderCancel('steam',steamActive,d.control)
  renderCancel('game',d.game?.task.startsWith('running'),d.control)
- if(steamActive||error)el('logbox').open=true
+ autoOpenLog('logbox',steamActive,error,d.control?.id)
  showUpdates()
  if(wasRunning&&!running)refresh()
 }
@@ -1080,16 +1279,26 @@ function dueForCheck(d,now=Math.floor(Date.now()/1000)){
  return game&&steam?'all':game?'game':steam?'steam':''
 }
 function openTools(){return loadSteam('','',true)}
-async function loadSteam(action='',taskId='',checkMissing=false){
- if(posting)return
+function loadSteam(action='',taskId='',checkMissing=false){
+ if(posting||(!action&&steamRequest))return steamRequest
+ if(action&&steamFailures)return
+ const request=readSteam(action,taskId,checkMissing).finally(()=>{
+   if(steamRequest===request)steamRequest=null
+ })
+ return steamRequest=request
+}
+async function readSteam(action,taskId,checkMissing){
  const turn=++seq
  clearTimeout(timer)
  posting=!!action
- el('gameInstall').disabled=el('repair').disabled=el('install').disabled=el('verify').disabled=true
+ let requested=false
+ const actions=['gameInstall','repair','install','verify','gameManual','steamManual','gameCancel','steamCancel']
+ if(posting)for(const id of actions)el(id).disabled=true
  try{
    const call=async(suffix='',opts={})=>{
-     const r=await panelFetch('/app/dstpanel/api/'+(suffix.startsWith('game/')||suffix==='task/cancel'?suffix:'steam'+suffix),{credentials:'same-origin',cache:'no-store',redirect:'manual',...opts})
-     if(r.status===401||r.status===403||r.type==='opaqueredirect'||!r.headers.get('content-type')?.includes('application/json'))throw Error('请用飞牛管理员账号重新打开应用。')
+     requested=true
+     const r=await panelFetch('/app/dstpanel/api/'+(suffix.startsWith('game/')||suffix==='task/cancel'?suffix:'steam'+suffix),{credentials:'same-origin',cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(opts.body?120000:12000),...opts})
+     if(!r.headers.get('content-type')?.includes('application/json'))throw Error('守护进程暂不可用。')
      const data=await r.json()
      if(!r.ok)throw Error(data.error||'守护进程暂不可用。')
      return data
@@ -1123,7 +1332,10 @@ async function loadSteam(action='',taskId='',checkMissing=false){
    }
    const d=await call()
    if(turn!==seq)return
+   if(typeof d.status!=='string'||!Array.isArray(d.logs)||d.game&&(typeof d.game.task!=='string'||!Array.isArray(d.game.logs)))throw Error('组件状态不完整。')
    posting=false
+   steamFailures=0
+   steamStamp=new Date().toLocaleTimeString('zh-CN',{hour12:false})
    put('note','')
    const finished=running&&!d.status.startsWith('running')&&!d.game?.task.startsWith('running')
    renderSteam(d)
@@ -1134,25 +1346,33 @@ async function loadSteam(action='',taskId='',checkMissing=false){
    if(running||d.updates?.busy)timer=setTimeout(()=>loadSteam(),d.control?.cancelling?350:1500)
  }catch(err){
    if(turn!==seq)return
-   if(action==='cancel'){
-     posting=false
-     put('note',err.message+' 正在重新读取任务状态。')
-     timer=setTimeout(()=>loadSteam(),500)
-     return
-   }
    posting=false
-   if(!action){
+   if(sessionExpired.value){
      steamData=null
      el('game').hidden=el('steam').hidden=true
-     showUpdates()
-     put('updateSummary','无法读取组件状态')
-   }else if(steamData)renderSteam(steamData)
-   put('note',err.message+' 请点击右上角刷新重试。')
+     return
+   }
+   if(!requested){
+     if(steamData)renderSteam(steamData)
+     put('note',err.message)
+     return
+   }
+   // We may have lost the receipt for a write. Retry reads only, retaining
+   // the last progress and locking stale task IDs until we get a fresh reply.
+   steamFailures++
+   const delay=Math.min(30,2**steamFailures)
+   for(const id of actions)el(id).disabled=true
+   showUpdates()
+   const message=err.name==='TimeoutError'?'请求超时':err.message
+   put('note',[message,steamStamp&&'保留 '+steamStamp+' 的进度，相关操作已暂停',delay+' 秒后自动重试，也可点击页头刷新。'].filter(Boolean).join(' · '))
+   timer=setTimeout(()=>{
+     if(!el('toolsPage').hidden||running)return loadSteam()
+   },delay*1000)
  }
 }
 el('install').onclick=()=>loadSteam(installed?'update':'install')
 el('gameInstall').onclick=()=>loadSteam(gameReady?'game/update':'game/install')
 el('repair').onclick=()=>loadSteam('game/validate')
 el('verify').onclick=()=>loadSteam('verify')
- return {sync,applyPreset,editorVisibility,editRoom,openMods,modDraft,hasDraft:()=>draftOpen,manageToken,askDelete,viewLog,viewMonitor,loadSteam,openTools,closeEditor,requestConfirm}
+ return {sync,applyPreset,editorVisibility,editorDirty,editRoom:openEditor,configureToken:r=>openEditor(r,true),openMods,modDraft,hasDraft:()=>draftOpen,manageToken,askDelete,viewLog,viewMonitor,loadSteam,openTools,closeEditor,requestConfirm}
 }

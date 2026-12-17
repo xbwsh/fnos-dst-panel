@@ -38,7 +38,7 @@ const phases:Record<string,string>={'':'已关闭',running:'运行中',starting:
   <article><Users/><small>在线玩家</small><b>{{online}}</b></article>
   <article><MemoryStick/><small>可用内存</small><b>{{size(panel.device.available)}}</b></article>
 </div>
-<div class="flex items-center justify-between gap-2 my-5"><h2>我的房间</h2><div class="flex gap-2 flex-wrap">
+<div class="flex flex-wrap items-center justify-between gap-2 my-5"><h2>我的房间</h2><div class="flex gap-2 flex-wrap ml-auto justify-end">
 <NButton :disabled="!!panel.management?.globalError" @click="controls.manageToken()">全局令牌{{panel.management?.globalError?' · 读取失败':panel.management?.globalRev?' · 已配置':''}}</NButton>
 <NButton type="primary" @click="controls.editRoom(null)">新建房间</NButton>
 </div></div>

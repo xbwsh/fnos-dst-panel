@@ -1,7 +1,7 @@
 // Run after the Vue production build with Playwright on NODE_PATH.
 const {chromium}=require('playwright')
 const fs=require('node:fs'),assert=require('node:assert/strict')
-async function test(browser){
+async function test(browser,scenario){
  const page=await browser.newPage({viewport:{width:390,height:810}})
  page.setDefaultTimeout(3500)
  const errors=[],posts=[]
@@ -23,7 +23,7 @@ async function test(browser){
  page.on('dialog',async d=>{errors.push(d.message());await d.dismiss()})
  page.on('pageerror',e=>{console.log(e.message);errors.push(e.message)})
  page.on('console',m=>{
-   const expected=/\/api\/(rooms|snapshot)$/.test(m.location().url)&&/Failed to load resource.*(503|401|403)/.test(m.text())
+   const expected=/\/api\/(rooms|snapshot|steam)$/.test(m.location().url)&&/Failed to load resource.*(503|401|403)/.test(m.text())
    if(m.type()==='error'&&!expected)errors.push(m.text())
  })
  const room={id:1,rev:'abc',name:'松林小屋',phase:'',token:true,players:6,caves:true,port:10999,mode:'survival',jit:true,metrics:[]}
@@ -242,6 +242,23 @@ async function test(browser){
  }
  await page.getByText(room.name).waitFor()
  await checkRefreshUI()
+ if(scenario){
+   const actions={page,room,rooms,click,pick,choosePage,refresh:page.getByRole('button',{name:'刷新',exact:true})}
+   if(scenario==='archives'){
+     rooms.push({...room,id:2,name:'测试二号',port:11001,caves:false})
+     backupPlan={hours:3,keep:24,next:1700000800,rev:'plan1'}
+     await page.setViewportSize({width:1180,height:820})
+     await actions.refresh.click()
+     await page.getByText('测试二号',{exact:true}).waitFor()
+     await click('存档管理')
+     await page.locator('.record').first().waitFor()
+   }
+   await require('./ux-'+scenario+'.cjs')(actions)
+   assert.deepEqual(errors,[])
+   await page.close()
+   console.log('UX '+scenario+' OK')
+   return
+ }
  // Check a first launch in a phone-sized window before exercising desktop resizes.
  await checkNarrowHeader()
  await openDrawer()
@@ -497,7 +514,7 @@ async function test(browser){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.20.2.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.21.0.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -553,7 +570,7 @@ async function test(browser){
  await enableMod('123').uncheck()
  assert(await page.locator('#includeMods').isHidden())
  await enableMod('123').check()
- if(process.env.WORLD_PREVIEW)await page.screenshot({path:'dist/shared-mods-0.20.2.png'})
+ if(process.env.WORLD_PREVIEW)await page.screenshot({path:'dist/shared-mods-0.21.0.png'})
  await page.locator('#tabM').click()
  await page.locator('.worldCard').first().waitFor()
  assert.equal(await page.evaluate(()=>document.documentElement.scrollHeight-innerHeight),0)
@@ -593,7 +610,7 @@ async function test(browser){
    await page.waitForTimeout(250)
    assert(await presets.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
    assert(await page.locator('#worldPanel').evaluate(el=>el.scrollWidth<=el.clientWidth+1))
-   if(process.env.WORLD_PREVIEW)await page.screenshot({path:'dist/world-presets-0.20.2-'+width+'.png'})
+   if(process.env.WORLD_PREVIEW)await page.screenshot({path:'dist/world-presets-0.21.0-'+width+'.png'})
  }
  const presetAction=async label=>{
    await presets.locator('[aria-label="管理所选预设"]').click()
@@ -638,7 +655,7 @@ async function test(browser){
    assert.ok(layout.columns>=min&&layout.width<400)
    if(width===1920){
      await page.locator('.worldCard img').first().evaluate(img=>img.decode())
-     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.20.2.png'})
+     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.21.0.png'})
      await page.locator('#worldSearch').fill('season_start')
      await page.locator('#generation').click()
      await page.locator('#worldSearch').fill('season_start')
@@ -698,7 +715,7 @@ async function test(browser){
    assert.ok(await page.locator('#starPanel').evaluate(el=>el.scrollWidth<=el.clientWidth))
    const card=page.locator('#jitPanel')
    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
-   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.20.2-'+width+'.png'})
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.21.0-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
@@ -735,6 +752,7 @@ async function test(browser){
  await page.locator('#tabRoom').click()
  assert.equal(await page.locator('#roomDesc').inputValue(),'未保存修改')
  await page.locator('#discard').click()
+ await click('放弃修改')
  await click('新建房间')
  assert.match(await page.locator('#portNote').textContent(),/11001/)
  await page.locator('#discard').click()
@@ -835,7 +853,7 @@ async function test(browser){
  await page.locator('.shell:not(.dark)').waitFor()
  await page.waitForTimeout(350)
  await checkFixedHeader()
- if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.20.2.png',fullPage:true})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.21.0.png',fullPage:true})
  for(const n of ['5','15','30','60'])await pick('趋势时间范围','最近 '+n+' 分钟')
  for(const i of ['CPU 趋势','内存趋势','模拟速度趋势','实体趋势','玩家趋势'])await pick('趋势指标',i)
  await page.getByText('玩家峰值 2 人').waitFor()
@@ -879,7 +897,7 @@ async function test(browser){
  const record=archive.locator('.record').first()
  await record.getByText('锁定',{exact:true}).click()
  await record.getByText('已锁定',{exact:true}).waitFor()
- assert(await record.getByRole('button',{name:'删除',exact:true}).isDisabled())
+ assert(await record.getByRole('button',{name:'更多备份操作',exact:true}).isDisabled())
  await record.getByText('解锁',{exact:true}).click()
  await page.getByText('确认解锁',{exact:true}).waitFor()
  await page.keyboard.press('Escape')
@@ -887,7 +905,7 @@ async function test(browser){
  await record.getByText('解锁',{exact:true}).click()
  await click('确认解锁')
  await record.getByText('锁定',{exact:true}).waitFor()
- assert(await record.getByRole('button',{name:'删除',exact:true}).isEnabled())
+ assert(await record.getByRole('button',{name:'更多备份操作',exact:true}).isEnabled())
  backupDamaged=true
  await record.getByText('校验备份',{exact:true}).click()
  await record.getByText(/备份校验失败/).waitFor()
@@ -909,6 +927,7 @@ async function test(browser){
  await archive.getByText(/计划已在其他页面更改/).waitFor()
  assert(await archive.getByRole('button',{name:'保存计划'}).isDisabled())
  await archive.getByText('载入最新计划',{exact:true}).click()
+ await click('放弃修改')
  await archive.locator('.settings').getByText('30 份',{exact:true}).waitFor()
  // A concurrent save after the last poll also preserves the local draft.
  await pick('备份间隔','每 3 小时')
@@ -917,6 +936,7 @@ async function test(browser){
  await archive.getByText(/计划已在其他页面更改/).waitFor()
  assert.equal(planSubmissions.at(-1),'3:30:changed')
  await archive.getByText('载入最新计划',{exact:true}).click()
+ await click('放弃修改')
  backupPlan={hours:3,keep:24,next:0,rev:'unreadable',error:'备份计划无法读取，已暂停定时备份。请检查文件权限或磁盘状态',repairable:false}
  await archive.getByText('刷新列表',{exact:true}).click()
  await archive.getByText(/请检查文件权限或磁盘状态/).waitFor()
@@ -944,7 +964,7 @@ async function test(browser){
   const old=page.viewportSize()
   await page.setViewportSize({width:1440,height:1100})
   await page.waitForTimeout(400)
-  await archive.screenshot({path:'dist/backup-plan-0.20.2.png',animations:'disabled'})
+  await archive.screenshot({path:'dist/backup-plan-0.21.0.png',animations:'disabled'})
   await page.setViewportSize(old)
  }
  await pick('保留数量','1 份')
@@ -972,7 +992,7 @@ async function test(browser){
  if(process.env.BACKUP_PREVIEW){
   await archive.evaluate(el=>el.scrollIntoView({block:'start'}))
   await page.waitForTimeout(300)
-  await page.screenshot({path:'dist/backup-mobile-0.20.2.png',animations:'disabled'})
+  await page.screenshot({path:'dist/backup-mobile-0.21.0.png',animations:'disabled'})
  }
  if(process.env.DRAWER_PREVIEW){
   backupMessage=''
@@ -983,10 +1003,10 @@ async function test(browser){
   await archive.getByText('每 3 小时 · 保留 24 份',{exact:true}).waitFor()
   await page.locator('.page-content').evaluate(el=>el.scrollTop=0)
   await page.mouse.move(389,0)
-  await page.screenshot({path:'dist/drawer-closed-0.20.2.png',animations:'disabled'})
+  await page.screenshot({path:'dist/drawer-closed-0.21.0.png',animations:'disabled'})
   await openDrawer()
   await drawer.locator('.brand img').evaluate(img=>img.decode())
-  await page.screenshot({path:'dist/drawer-open-0.20.2.png',animations:'disabled'})
+  await page.screenshot({path:'dist/drawer-open-0.21.0.png',animations:'disabled'})
   await page.keyboard.press('Escape')
   await drawerClosed()
  }
@@ -1052,12 +1072,20 @@ async function test(browser){
  assert(await page.getByRole('button',{name:'批量启用'}).isDisabled())
  await filterMods(/^全部/)
  assert.equal(await page.getByText('已选 1 项',{exact:true}).count(),0)
- await page.locator('.bulk .n-checkbox').click()
+ await page.locator('.bulk-select .n-checkbox').click()
  await page.getByText('已选 2 项',{exact:true}).waitFor()
  await refreshWithFailure('rooms')
  assert.equal(await page.getByText('已选 2 项',{exact:true}).count(),1)
  await recoverRefresh()
- await click('批量移除 · 1')
+ const batchAction=async name=>{
+   const bar=page.locator('.bulk')
+   const mobile=bar.getByText('批量操作',{exact:true})
+   if(await mobile.isVisible())await mobile.click()
+   else if(name.startsWith('批量移除'))await bar.getByText('更多',{exact:true}).click()
+   else return bar.getByText(name,{exact:true}).click()
+   await page.locator('.n-dropdown-menu:visible').getByText(name,{exact:true}).click()
+ }
+ await batchAction('批量移除 · 1')
  assert.match(await page.locator('#question-body').innerText(),/跳过 1/)
  assert.equal((await page.locator('#question-body').innerText()).split('\n')[1],'前置库（777）')
  assert.match(await page.locator('#question-body').innerText(),/以下模组依赖[\s\S]+测试模组（123）/)
@@ -1190,7 +1218,7 @@ async function test(browser){
      await page.setViewportSize({width,height:width===390?1700:1080})
      await settings.screenshot({path:'dist/proxy-'+width+'.png'})
    }
-   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.20.2.png'})
+   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.21.0.png'})
  }
  await page.setViewportSize({width:390,height:820})
  await proxy.fill('other.test')
@@ -1234,7 +1262,7 @@ async function test(browser){
  }))
  if(process.env.MOD_PREVIEW){
    await page.waitForTimeout(450)
-   await page.screenshot({path:'dist/mods-0.20.2.png'})
+   await page.screenshot({path:'dist/mods-0.21.0.png'})
  }
  await page.locator('.catalog-open').click()
  await profile.getByText('98.0%',{exact:true}).waitFor()
@@ -1339,6 +1367,7 @@ async function test(browser){
  assert(!await enableMod('123').isChecked())
  assert(!await enableMod('777').isChecked())
  await page.locator('#discard').click()
+ if(await page.locator('.panel-confirm[open]').count())await click('放弃修改')
  delayTrend=true
  await click('模组管理')
  await page.getByText('正在加载热门模组…',{exact:true}).waitFor()
@@ -1405,22 +1434,22 @@ async function test(browser){
  await page.locator('.mod-library').getByRole('button',{name:'检查更新',exact:true}).click()
  await page.getByText('更新全部 · 3',{exact:true}).waitFor()
  await filterMods(/^可更新/)
- await page.locator('.bulk .n-checkbox').click()
- await click('批量更新 · 3')
+ await page.locator('.bulk-select .n-checkbox').click()
+ await batchAction('批量更新 · 3')
  await click('开始更新')
  await page.getByText(/已提交 3 项后台任务/).waitFor()
  assert.equal(posts.at(-1),'tasks\nsubmit\nupdate\n123,777,999')
  assert.equal(posts.filter(t=>t.startsWith('workshop\nupgrade\n')).length,0)
  await filterMods(/^未使用/)
- await page.locator('.bulk .n-checkbox').click()
+ await page.locator('.bulk-select .n-checkbox').click()
  assert(await page.locator('.bulk').evaluate(e=>e.scrollWidth<=e.clientWidth+1))
- await click('批量移除 · 2')
+ await batchAction('批量移除 · 2')
  await click('确认移除')
  await page.getByText('已移除 2 个模组',{exact:true}).waitFor()
  assert.deepEqual(posts.filter(t=>t.startsWith('workshop\nremove\n')),['workshop\nremove\n777','workshop\nremove\n999'])
  await filterMods(/^全部/)
  await selectMod('123')
- await page.locator('.bulk').getByText('检查前置',{exact:true}).click()
+ await batchAction('检查前置')
  await click('开始检查')
  await page.getByText(/已提交 1 项后台任务/).waitFor()
  assert.equal(posts.at(-1),'tasks\nsubmit\nrepair\n123')
@@ -1431,6 +1460,17 @@ async function test(browser){
  await page.setViewportSize({width:390,height:720})
  await page.waitForTimeout(350)
  assert(await page.locator('.tasks').evaluate(e=>e.scrollWidth<=e.clientWidth+1))
+ const clearHistory=page.getByRole('button',{name:/清理已结束记录/})
+ for(const filter of ['进行中','待确认','全部']){
+   await page.locator('.tasks .n-tabs-tab').filter({hasText:filter}).first().click()
+   assert.equal(await clearHistory.count(),0)
+ }
+ await page.locator('.tasks .n-tabs-tab').filter({hasText:'已结束'}).first().click()
+ assert.match(await clearHistory.innerText(),/（1）/)
+ await clearHistory.click()
+ assert.match(await page.locator('#question-body').innerText(),/1 条已结束的模组任务记录/)
+ await page.keyboard.press('Escape')
+ await page.locator('.tasks .n-tabs-tab').filter({hasText:'全部'}).first().click()
  await page.locator('.tasks').getByText('取消任务',{exact:true}).click()
  await page.locator('.tasks .entry').first().waitFor({state:'detached'})
  assert.equal(posts.at(-1),'tasks\ncancel\njob123')
@@ -1459,4 +1499,11 @@ async function test(browser){
  assert.deepEqual(errors,[])
  console.log('Vue gateway CSP, navigation, edit, tools, token, mobile OK')
 }
-chromium.launch({channel:process.env.BROWSER_CHANNEL||'msedge'}).then(async b=>{try{await test(b)}finally{await b.close()}}).catch(e=>{console.error(e);process.exitCode=1})
+chromium.launch({channel:process.env.BROWSER_CHANNEL||'msedge'}).then(async b=>{try{
+  const cases=['archives','mods','controls','navigation','main']
+  const selected=process.argv.slice(2)
+  for(const scenario of selected.length?selected:cases){
+    assert(cases.includes(scenario))
+    await test(b,scenario==='main'?undefined:scenario)
+  }
+ }finally{await b.close()}}).catch(e=>{console.error(e);process.exitCode=1})
