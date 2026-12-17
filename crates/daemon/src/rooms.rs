@@ -582,7 +582,8 @@ fn save(root: &Path, body: &str, blocked: &Blocked) -> ActionResult<()> {
     if caves {
         shard(&pending, id, true)?
     }
-    mods::save(root, &current, &pending, selected, settings, caves, jit)?;
+    let jit2 = jit && !star;
+    mods::save(root, &current, &pending, selected, settings, caves, jit2)?;
     world::save(root, id, &current, &pending, caves, input)?;
     let old = p.join(".old");
     if !create {

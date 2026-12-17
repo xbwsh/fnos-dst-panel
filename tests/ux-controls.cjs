@@ -2,7 +2,7 @@ const assert=require('node:assert/strict')
 
 // Additional controls checks using the production build in the same browser
 // as vue-browser.cjs. Only this block sees the running server and outage.
-module.exports=async function checkControls({page,room,choosePage,refresh}){
+module.exports=async function checkControls({page,room,choosePage,refresh,pick}){
   const draft={...room,id:1,name:'交互测试房间',phase:'',locked:false,shared:false,token:false,caves:true,
     modsM:['123','777'],modsC:['123','777'],modOptions:{shared:{123:{amount:2}}}}
   const workshop={steam:true,items:[{id:'123',name:'测试模组',ready:true,requires:['777']},{id:'777',name:'前置库',ready:true}]}
@@ -11,7 +11,8 @@ module.exports=async function checkControls({page,room,choosePage,refresh}){
   let roster=[player],complete=true,logIndex=0
   async function roomRoute(route){
     const req=route.request(),body=req.postData()||''
-    if(req.method()==='GET')return route.fulfill({json:{rooms:[draft],globalRev:'',workshop}})
+    if(req.method()==='GET')return route.fulfill({json:{rooms:[draft],globalRev:'',workshop,
+      engine:{installed:'3.4.3'},starEngine:{installed:'1.2.2'}}})
     if(body.startsWith('commit\n')){
       commits.push(body)
       return route.fulfill({json:{saved:true}})
@@ -100,6 +101,30 @@ module.exports=async function checkControls({page,room,choosePage,refresh}){
     await el('#editor').waitFor({state:'hidden'})
     assert.equal(commits.length,1)
     assert.match(commits[0],/modopts\n\{"shared":\{\}\}\nmodset\n777\n777\n/)
+
+    // Keep the selected mod when switching a failed JIT2 draft to StarveJIT.
+    workshop.items.push({id:'3014076942',name:'璇儿',ready:true})
+    await refresh.click()
+    await button('编辑').click()
+    await pick('运行引擎','JIT2')
+    await el('#tabMods').click()
+    const xuaner=el('#modRows input[aria-label="启用模组 3014076942"]')
+    await xuaner.check()
+    assert.match(await el('#modRows').innerText(),/不能与 JIT2/)
+    await el('#saveRoom').click()
+    await el('#formError').filter({hasText:'璇儿'}).waitFor()
+    assert.equal(commits.length,1)
+    await pick('运行引擎','StarveJIT')
+    assert.equal(await el('#formError').textContent(),'')
+    assert(await el('#jitConflict').isHidden())
+    await el('#tabMods').click()
+    assert(await xuaner.isChecked())
+    assert.doesNotMatch(await el('#modRows').innerText(),/不能与|不兼容/)
+    await el('#saveRoom').click()
+    await el('#editor').waitFor({state:'hidden'})
+    assert.equal(commits.length,2)
+    assert.match(commits[1],/modset\n123,777,3014076942\n123,777,3014076942\n/)
+    assert(commits[1].includes('\nstarvejit\n'))
 
     draft.phase='running'
     await refresh.click()

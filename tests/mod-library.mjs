@@ -26,7 +26,14 @@ assert.deepEqual(planChange(room,['2','4'],index,false).changes,{M:['2','4'],C:[
 assert.deepEqual(planChange({...room,caves:false},['2'],index,true).changes,{M:['2'],C:['2']})
 assert.deepEqual(planChange({...room,modsC:[]},['4'],index,true).changes,{M:['4'],C:['4']})
 assert.throws(()=>planChange(room,['4'],index,true),/无需更改/)
-assert.throws(()=>planChange({...room,jit:true},['3014076942'],index,true),/LuaJIT/)
+const xuaner='3014076942'
+index.set('5',{id:'5',ready:true,requires:[xuaner]})
+for(const ids of [[xuaner],['5']]){
+  assert.throws(()=>planChange({...room,jit:true},ids,index,true),/璇儿.*JIT2/)
+  const star=planChange({...room,jit:true,starvejit:true},ids,index,true)
+  assert.deepEqual(star.changes,planChange(room,ids,index,true).changes)
+  assert(star.changes.M.includes(xuaner)&&star.changes.C.includes(xuaner))
+}
 assert.throws(()=>planChange({...room,modsM:Array.from({length:127},(_,i)=>String(i+100))},['1'],index,true),/128/)
 const draft={caves:false,jit:false}
 const enable=planChange(draft,['1','3'],index,true)

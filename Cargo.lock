@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "dst-daemon"
-version = "0.24.0"
+version = "0.24.1"
 dependencies = [
  "dst-dst",
  "dst-protocol",
@@ -179,18 +179,18 @@ dependencies = [
 
 [[package]]
 name = "dst-dst"
-version = "0.24.0"
+version = "0.24.1"
 
 [[package]]
 name = "dst-panel"
-version = "0.24.0"
+version = "0.24.1"
 dependencies = [
  "dst-protocol",
 ]
 
 [[package]]
 name = "dst-protocol"
-version = "0.24.0"
+version = "0.24.1"
 
 [[package]]
 name = "either"

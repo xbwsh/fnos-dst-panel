@@ -204,6 +204,29 @@ nodes.runtimeEngine.onchange()
 assert.equal(nodes.fallbackLabel.hidden,true)
 await nodes.roomForm.onsubmit({preventDefault(){}})
 assert.ok(calls.at(-1)[1].body.startsWith('commit\n1\nabc\n'))
+const xuaner='3014076942'
+controls.sync({...response,workshop:{items:[{id:xuaner,name:'璇儿',ready:true}]}})
+await controls.editRoom({id:1,rev:'abc',name:'兼容性测试',jit:true,starvejit:true,
+  modsM:[xuaner],modsC:[xuaner],modOptions:{shared:{[xuaner]:{value:2}}}})
+assert.equal(nodes.jitConflict.hidden,true)
+assert.equal(controls.modDraft().starvejit,true)
+nodes.runtimeEngine.value='jit'
+nodes.runtimeEngine.onchange()
+assert.equal(controls.modDraft().starvejit,false)
+assert.equal(nodes.jitConflict.hidden,false)
+const beforeConflict=calls.length
+await nodes.roomForm.onsubmit({preventDefault(){}})
+assert.equal(calls.length,beforeConflict)
+assert.match(nodes.formError.textContent,/璇儿.*JIT2/)
+nodes.runtimeEngine.value='starvejit'
+nodes.runtimeEngine.onchange()
+assert.equal(nodes.formError.textContent,'')
+assert.equal(nodes.jitConflict.hidden,true)
+assert.deepEqual(controls.modDraft().modsM,[xuaner])
+await nodes.roomForm.onsubmit({preventDefault(){}})
+const saved=calls.at(-1)[1].body.split('\n')
+assert.deepEqual(saved.slice(3,7),['modset',xuaner,xuaner,'starvejit'])
+assert.deepEqual(JSON.parse(saved[2]),{shared:{[xuaner]:{value:2}}})
 console.log('Engine UI OK')
 const room={id:1,rev:'abc',phase:'running',name:'松林小屋',token:true}
 response={rooms:[room],globalRev:'revision1'}

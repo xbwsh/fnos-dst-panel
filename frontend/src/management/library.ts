@@ -1,7 +1,9 @@
 import type {Workshop} from '../api'
 
 export type Item=Workshop['items'][number]
-export interface Selection {modsM?:string[],modsC?:string[],caves:boolean,jit:boolean}
+export interface Selection {modsM?:string[],modsC?:string[],caves:boolean,jit:boolean,starvejit?:boolean}
+export const XUANER_ID='3014076942'
+export const XUANER_CONFLICT='「璇儿」模组与 JIT2 不兼容，请改用 StarveJIT 或原版 Lua，或停用该模组。'
 // A legacy room keeps its actual per-shard state until its owner saves the
 // merged draft. A disabled cave may still hold the only reference to a mod.
 export function usage(room:Selection,id:string){
@@ -29,7 +31,7 @@ export function planChange(room:Selection,ids:string[],index:Map<string,Item>,en
       const item=index.get(id)
       if(item?.client)throw Error(name(id)+' 仅供客户端使用')
       if(!item?.ready)throw Error('请先下载或修复 '+name(id)+'，再批量启用')
-      if(id==='3014076942'&&room.jit)throw Error('「璇儿」与 LuaJIT 不兼容，请先切换到原版 Lua')
+      if(id===XUANER_ID&&room.jit&&!room.starvejit)throw Error(XUANER_CONFLICT)
       next.add(id)
     }else next.delete(id)
   }

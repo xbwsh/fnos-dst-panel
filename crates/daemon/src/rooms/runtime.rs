@@ -801,7 +801,9 @@ fn prepare_for(root: &Path, id: u16, both: bool) -> ActionResult<Plan> {
     }
     // Validate both enabled worlds before changing either world or its UGC.
     let mut shards = Vec::new();
-    let jit = cfg.join(".jit").is_file();
+    // Both engines have a .jit marker. Only JIT2 injects the luajit mod.
+    let star = super::starvejit(&cfg);
+    let jit2 = !star && cfg.join(".jit").is_file();
     for name in ["Master", "Caves"] {
         if name == "Caves" && !caves {
             continue;
@@ -809,7 +811,7 @@ fn prepare_for(root: &Path, id: u16, both: bool) -> ActionResult<Plan> {
         let ids = mods::list(&cfg, name)?;
         if !ids.is_empty() {
             mods::check(&cfg, name, &ids)?;
-            mods::validate(base, name, &ids, jit)?;
+            mods::validate(base, name, &ids, jit2)?;
         }
         shards.push((name, ids));
     }
@@ -833,7 +835,7 @@ fn prepare_for(root: &Path, id: u16, both: bool) -> ActionResult<Plan> {
         configured,
         auto: cfg.join(".auto").is_file(),
         module: None,
-        star: super::starvejit(&cfg),
+        star,
         compat: None,
         allow_fallback: !cfg.join(".strict").is_file(),
         secrets: vec![

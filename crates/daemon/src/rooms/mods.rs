@@ -2,7 +2,8 @@ use super::*;
 use crate::steam::workshop;
 use std::collections::BTreeSet;
 const UNSYNCED: &str = "地面与洞穴的模组设置不一致，请刷新后在房间配置中核对并确认合并";
-const CONFLICT: &str = "「璇儿」模组不能与 LuaJIT 同时启用，请关闭 LuaJIT 或停用该模组";
+const CONFLICT: &str =
+    "「璇儿」模组不能与 JIT2 同时启用，请选择 StarveJIT 或原版 Lua，或停用该模组";
 const CUSTOM: &str =
     "发现手动修改的 modoverrides.lua，已保留原文件。请先备份并移出自定义配置，再使用面板管理模组";
 fn parse(input: &str) -> Result<Vec<String>> {
@@ -151,13 +152,13 @@ pub(super) fn check(cfg: &Path, name: &str, ids: &[String]) -> Result<()> {
 // The library is shared. An update may change a mod's requirements long
 // after the room was saved. Check every selected node, including transitive
 // dependencies, against this shard's own enabled set before staging it.
-pub(super) fn validate(base: &Path, name: &str, ids: &[String], jit: bool) -> ActionResult<()> {
+pub(super) fn validate(base: &Path, name: &str, ids: &[String], jit2: bool) -> ActionResult<()> {
     let label = if name == "Master" { "地面" } else { "洞穴" };
     let mut missing = BTreeSet::new();
     for id in ids {
         workshop::ensure_server(base, id)
             .map_err(|reason| format!("{label}模组 {id} · {reason}"))?;
-        if jit && id == "3014076942" {
+        if jit2 && id == "3014076942" {
             return Err(CONFLICT.into());
         }
         missing.extend(
@@ -184,7 +185,7 @@ pub(super) fn save(
     selected: Option<(&str, &str)>,
     raw: Option<&str>,
     caves: bool,
-    jit: bool,
+    jit2: bool,
 ) -> ActionResult<()> {
     let base = root.parent().ok_or(IO)?;
     let old_master = list(current, "Master")?;
@@ -214,7 +215,7 @@ pub(super) fn save(
         }
         shared[id.as_str()] = master.clone();
     }
-    validate(base, "Master", &ids, jit)?;
+    validate(base, "Master", &ids, jit2)?;
     let text = lua(&ids, None, &shared);
     let payload = json::object! {shared:shared}.dump();
     if text.len() > 16384 || payload.len() > 12000 {

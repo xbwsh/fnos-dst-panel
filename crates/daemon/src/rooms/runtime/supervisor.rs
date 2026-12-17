@@ -68,14 +68,15 @@ fn prepare_caves(plan: &Plan, vanilla: bool) -> ActionResult<Plan> {
     let cfg = room(&base.join("rooms"), plan.id).join("config");
     let ids = mods::list(&cfg, "Caves")?;
     mods::check(&cfg, "Caves", &ids)?;
-    mods::validate(base, "Caves", &ids, !vanilla && plan.module.is_some())?;
+    let jit2 = !vanilla && plan.module.is_some() && !plan.star;
+    mods::validate(base, "Caves", &ids, jit2)?;
     stage_shard(base, plan.id, "Caves", &ids)?;
     let mut launch = plan.clone();
     if vanilla {
         launch.bin = base.join("installs/vanilla/bin64");
         launch.compat = None;
         launch.module = None;
-    } else if plan.module.is_some() && !plan.star {
+    } else if jit2 {
         stage_jit_shard(
             &cfg,
             &room(&base.join("worlds"), plan.id),
@@ -317,6 +318,68 @@ impl Health {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xuaner_works_with_starvejit_on_both_worlds_and_late_cave_start() {
+        let base = std::env::temp_dir().join(generation().unwrap());
+        let root = base.join("rooms");
+        let bin = base.join("installs/vanilla/bin64");
+        let item = base.join("workshop/3014076942/steamapps/workshop");
+        let content = item.join("content/322330/3014076942");
+        private_dir(&bin).unwrap();
+        private_dir(&content).unwrap();
+        write(
+            bin.join("dontstarve_dedicated_server_nullrenderer_x64"),
+            "fixture",
+        )
+        .unwrap();
+        write(content.join("modinfo.lua"), "name='Test'").unwrap();
+        write(
+            item.join("appworkshop_322330.acf"),
+            r#""WorkshopItemsInstalled" { "3014076942" { "manifest" "77" } }"#,
+        )
+        .unwrap();
+        let cfg = room(&root, 1).join("config");
+        let save = |engine: &str| {
+            let target = if cfg.exists() {
+                format!("1\n{}", read(cfg.join(".revision")).unwrap())
+            } else {
+                "0\n".into()
+            };
+            handle(&root,Some(&format!(
+                "modset\n3014076942\n3014076942\n{engine}{target}\nTest\n\nsurvival\n6\nfalse\ntrue\ntrue\nkeep\n\nset\ntoken"
+            )))
+        };
+        for engine in ["", "starvejit\n", "starvejit-strict\n"] {
+            save(engine).unwrap();
+            let plan = prepare(&root, 1).unwrap();
+            assert_eq!(plan.star, !engine.is_empty());
+            assert_eq!(plan.allow_fallback, engine != "starvejit-strict\n");
+            for shard in ["Master", "Caves"] {
+                let path = base
+                    .join("worlds/room-001")
+                    .join(shard)
+                    .join("modoverrides.lua");
+                assert!(fs::read_to_string(path)
+                    .unwrap()
+                    .contains("workshop-3014076942"));
+            }
+        }
+        for engine in ["jit\n", "strict\n"] {
+            assert!(save(engine).unwrap_err().contains("JIT2"));
+            assert!(starvejit(&cfg));
+        }
+        let mut plan = prepare_for(&root, 1, false).unwrap();
+        plan.module = Some(base.join("starvejit/engine"));
+        assert!(prepare_caves(&plan, false).unwrap().star);
+        assert!(prepare_caves(&plan, true).unwrap().module.is_none());
+        // Reject an old or externally modified JIT2 config at launch, too.
+        fs::write(cfg.join(".jit"), "1").unwrap();
+        plan.star = false;
+        assert!(prepare_caves(&plan, false).err().unwrap().contains("JIT2"));
+        assert!(prepare(&root, 1).err().unwrap().contains("JIT2"));
+        fs::remove_dir_all(base).unwrap();
+    }
 
     fn fixture() -> (Session, Plan) {
         let s = Session::default();

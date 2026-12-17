@@ -45,7 +45,7 @@ cargo test --workspace --locked --target x86_64-unknown-linux-musl -- --test-thr
 
 - 参数解析使用 [mlua](https://github.com/mlua-rs/mlua) 和内置的 Lua 5.1。编译时需要可为 Linux musl 目标生成代码的 C 编译器。
 - 房间可选原版 Lua、JIT2 或 [StarveJIT](https://github.com/f1sherb0y/StarveJIT)。StarveJIT 由 f1sherb0y 开发。两种加速引擎独立安装、更新，按房间互斥加载。
-- 可选的 [DontStarveLuaJIT2](https://github.com/fesily/DontStarveLuaJIT2) 由 fesil 开发，详见[配置和兼容性说明](docs/LuaJIT.md)。本面板不支持「璇儿」与 LuaJIT 同时启用。
+- 可选的 [DontStarveLuaJIT2](https://github.com/fesily/DontStarveLuaJIT2) 由 fesil 开发，详见[配置和兼容性说明](docs/LuaJIT.md)。使用「璇儿」时可选择 StarveJIT 或原版 Lua。面板仅对 JIT2 保留该模组的冲突检查。
 - 感谢 [DMP](https://github.com/miracleEverywhere/dst-management-platform-api) 和 [DMP-Web](https://github.com/miracleEverywhere/dst-management-platform-web) 提供功能设计参考。
 - 仓库采用独立的应用和分类图标，不含游戏美术、专服、SteamCMD、LuaJIT 二进制或任何个人房间数据。世界设置表由 scripts/world_options.py 从本地游戏文件提取配置项。第三方软件与游戏内容的权利归各自权利人。
 

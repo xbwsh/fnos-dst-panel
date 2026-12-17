@@ -1,4 +1,5 @@
 import {fetchCatalog} from './catalog'
+import {XUANER_ID,XUANER_CONFLICT} from './library'
 import {panelFetch,sessionExpired} from '../gateway'
 import {confirmDiscard} from '../interactions'
 
@@ -582,6 +583,7 @@ function missingMods(){
  return missing
 }
 function showMissingMods(){
+ if(!modSelection.has(XUANER_ID)&&el('formError').textContent===XUANER_CONFLICT)put('formError','')
  const missing=missingMods()
  put('modCount','已启用 '+modSelection.size+' 个模组')
  el('modRequirements').hidden=!missing.length
@@ -593,6 +595,11 @@ el('includeMods').onclick=()=>{
  drawMods()
 }
 function modsPrefix(){
+ if(el('runtimeEngine').value==='jit'&&modSelection.has(XUANER_ID)){
+   if(tab!=='Room')showTab('Room')
+   el('jitConflict').scrollIntoView?.({block:'nearest'})
+   throw Error(XUANER_CONFLICT)
+ }
  const missing=missingMods()
  if(missing.length||modSelection.size>128){
    if(tab!=='Mods')showTab('Mods')
@@ -691,7 +698,7 @@ function drawMods(){
    if(client)warnings.push('仅客户端，请取消勾选')
    else if(requiresError)warnings.push(requiresError)
    else if(!ready)warnings.push('文件缺失，请取消勾选')
-   if(id==='3014076942')warnings.push('不能与 LuaJIT 同时启用')
+   if(id===XUANER_ID&&el('runtimeEngine').value==='jit')warnings.push('不能与 JIT2 同时启用')
    if(warnings.length){
      const notice=document.createElement('small')
      notice.className='roomModWarning';notice.textContent=warnings.join(' · ');copy.append(notice)
@@ -1005,8 +1012,9 @@ function editorDirty(){
 }
 function modDraft(){
  if(!draftOpen)return null
+ const engine=el('runtimeEngine').value
  return {id:editing?.id,rev:editing?.rev,name:el('roomName').value||'新建房间',caves:el('caves').checked,
-   jit:el('runtimeEngine').value!=='lua',modsM:[...modSelection],modsC:[...modSelection]}
+   jit:engine!=='lua',starvejit:engine==='starvejit',modsM:[...modSelection],modsC:[...modSelection]}
 }
 /** @param {ReturnType<typeof import('./library').planChange>} [plan] */
 function openMods(r,plan){
@@ -1039,6 +1047,9 @@ function editRoom(r){
  el('jitFallback').checked=r?.fallback!==false
  selector.onchange=()=>{
    const {value}=selector
+   el('jitConflict').hidden=value!=='jit'
+   put('jitConflict',value==='jit'?XUANER_CONFLICT:'')
+   if(value!=='jit'&&el('formError').textContent===XUANER_CONFLICT)put('formError','')
    el('fallbackLabel').hidden=value==='lua'
    const installed=(value==='jit'?engines.jit:engines.star).data.installed
    put('engineNote',value==='lua'?(engines.jit.data.installed&&engines.star.data.installed?'地面和洞穴使用原版 Lua。':'在「安装与更新」安装引擎后即可选择。'):!installed?'组件未安装，请重新安装或选择原版 Lua。':'地面和洞穴均使用引擎默认配置。'+(value==='starvejit'?'故障上报已关闭。':''))

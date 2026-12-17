@@ -548,10 +548,12 @@ async function test(browser,scenario){
  await radius('[data-field="runtimeEngine"] .n-base-selection','8px')
  assert.equal(await page.locator('select:visible').count(),0)
  await pick('运行引擎','StarveJIT')
+ assert(await page.locator('#jitConflict').isHidden())
+ assert.doesNotMatch(await page.locator('.jitSetting').innerText(),/璇儿/)
  assert.equal(await page.locator('#jitOptions').count(),0)
  assert(await page.locator('#fallbackLabel').isVisible())
  await pick('运行引擎','JIT2')
- assert.match(await page.locator('#jitConflict').innerText(),/「璇儿」模组时，请选择原版 Lua/)
+ assert.match(await page.locator('#jitConflict').innerText(),/「璇儿」模组与 JIT2 不兼容/)
  assert(await page.locator('#jitConflict').isVisible())
  assert.equal(await page.evaluate(()=>document.documentElement.scrollHeight-innerHeight),0)
  assert.ok(await page.locator('#saveRoom').evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight))
@@ -726,7 +728,8 @@ async function test(browser,scenario){
    if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.23.0-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
- assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
+ assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 JIT2 不兼容/)
+ assert.doesNotMatch(await page.locator('#starPanel').innerText(),/璇儿/)
 
  await page.getByText('1 项可更新',{exact:true}).waitFor({timeout:10000})
  await checkRefreshUI()

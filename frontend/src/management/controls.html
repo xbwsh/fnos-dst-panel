@@ -78,7 +78,7 @@ GitHub
 </div>
 <div class="jitWarning" role="note">
 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 1.5 21h21ZM12 9v5M12 17v.1"/></svg>
-<span><b>本面板不支持「璇儿」模组与 LuaJIT 同时启用。</b>使用该模组时，请在房间设置中选择原版 Lua。</span>
+<span><b>「璇儿」模组与 JIT2 不兼容。</b>使用该模组时，请在房间设置中选择 StarveJIT 或原版 Lua。</span>
 </div>
 <progress id="jitProgress" hidden aria-label="引擎下载进度"></progress>
 <p id="jitMsg" role="status"></p>
@@ -118,7 +118,7 @@ GitHub
 </div>
 <div class="jitWarning" role="note">
 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 1.5 21h21ZM12 9v5M12 17v.1"/></svg>
-<span><b>新引擎在高负载下有望获得更高性能。</b>兼容性问题可能更多，建议先备份存档。故障上报已关闭，使用「璇儿」请选原版 Lua。</span>
+<span><b>新引擎在高负载下有望获得更高性能。</b>兼容性问题可能更多，建议先备份存档。故障上报已关闭。</span>
 </div>
 <progress id="starProgress" hidden aria-label="引擎下载进度"></progress>
 <p id="starMsg" role="status"></p>
@@ -191,7 +191,7 @@ GitHub
 <option value="lua">原版 Lua</option><option id="optionJit" value="jit">JIT2</option><option id="optionStar" value="starvejit">StarveJIT</option>
 </select></label>
 <small id="engineGuide">JIT2 更稳定。StarveJIT 推出较晚，高负载下性能可能更好，也可能遇到更多兼容性问题。</small>
-<small id="jitConflict">使用「璇儿」模组时，请选择原版 Lua，两种加速引擎均不支持该组合。</small>
+<small id="jitConflict" hidden></small>
 <small id="engineNote"></small>
 <label class="wide toggle" id="fallbackLabel" hidden><input type="checkbox" id="jitFallback" checked>依赖不兼容或启动早期异常时回退原版</label>
 </div>
