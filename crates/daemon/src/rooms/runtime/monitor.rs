@@ -7,6 +7,7 @@ pub(super) struct Monitor {
     pub kick: Option<String>,
     pub rewind: Option<(u8, Instant, std::sync::mpsc::Sender<bool>)>,
     started: Option<Instant>,
+    cave_started: Option<Instant>,
     last_probe: Option<Instant>,
     lua_test: Option<Instant>,
     pending_test: bool,
@@ -509,16 +510,54 @@ impl Monitor {
                 .and_then(|s| s.ready)
                 .is_some_and(|t| t.elapsed() < Duration::from_secs(45))
     }
+    // A new cave process cannot inherit a previous PID's roster, probe nonce,
+    // JIT detection, counters or the master's startup deadline.
+    pub(super) fn attach_caves(&mut self) {
+        self.shards.insert("Caves", Shard::default());
+        self.cave_started = Some(Instant::now());
+        self.last_probe = None;
+    }
+    pub(super) fn detach_caves(&mut self) {
+        self.shards.remove("Caves");
+        self.cave_started = None;
+        self.kick = None;
+        self.rewind = None;
+    }
+    pub(super) fn no_console(&self, name: &str) -> bool {
+        let started = if name == "Caves" {
+            self.cave_started.or(self.started)
+        } else {
+            self.started
+        };
+        self.log_only(name) && started.is_some_and(|t| t.elapsed() >= Duration::from_secs(120))
+    }
+    pub(super) fn shard_phase(&self, name: &str) -> &'static str {
+        let Some(shard) = self.shards.get(name) else {
+            return "";
+        };
+        if self.ready(name) {
+            return "running";
+        }
+        let started = if name == "Caves" {
+            self.cave_started.or(self.started)
+        } else {
+            self.started
+        };
+        if shard.ready.is_some() || started.is_some_and(|t| t.elapsed() >= Duration::from_secs(120))
+        {
+            "unconfirmed"
+        } else {
+            "starting"
+        }
+    }
     pub(super) fn ready_phase(&self) -> &'static str {
-        if self.shards.is_empty() || self.shards.values().any(|s| !s.logged && s.ready.is_none()) {
-            if self
-                .started
-                .is_some_and(|t| t.elapsed() >= Duration::from_secs(120))
-            {
-                "unconfirmed"
-            } else {
-                "starting"
-            }
+        if self.shards.is_empty()
+            || self
+                .shards
+                .keys()
+                .any(|n| self.shard_phase(n) == "starting")
+        {
+            "starting"
         } else if self.shards.keys().all(|name| self.ready(name)) {
             "running"
         } else {
@@ -1029,4 +1068,31 @@ fn rewind_targets_master_once() {
             }
         );
     }
+}
+
+#[test]
+fn a_new_cave_has_its_own_clock_and_no_old_status() {
+    let mut m = Monitor::new(true);
+    m.started = Some(Instant::now() - Duration::from_secs(500));
+    m.consume(
+        "Master",
+        "[00:00:11]: Server registered via geo DNS in test",
+    );
+    m.consume(
+        "Caves",
+        "[00:00:12]: [Shard] secondary shard LUA is now ready!",
+    );
+    assert!(m.no_console("Master"));
+    m.detach_caves();
+    assert_eq!(m.shard_phase("Caves"), "");
+    assert_eq!(m.ready_phase(), "running");
+    m.attach_caves();
+    assert_eq!(m.shard_phase("Caves"), "starting");
+    assert_eq!(m.shard_phase("Master"), "running");
+    m.consume(
+        "Caves",
+        "[00:00:12]: [Shard] secondary shard LUA is now ready!",
+    );
+    assert!(!m.no_console("Caves"));
+    assert_eq!(m.ready_phase(), "running");
 }

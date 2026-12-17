@@ -16,6 +16,14 @@ const panel=usePanel(),controls=inject(controlsKey)!
 const selected=ref<number>()
 const room=computed(()=>panel.rooms.find(r=>r.id===selected.value)??panel.rooms[0])
 const active=computed(()=>!!room.value?.phase&&room.value.phase!=='failed')
+const backupPending=computed(()=>{
+  const r=room.value
+  return r&&active.value&&(r.phase!=='running'||r.caves&&r.cavesPhase!=null&&!['running','','failed'].includes(r.cavesPhase))
+})
+const rewindBlocked=computed(()=>{
+  const r=room.value
+  return !r||r.phase!=='running'||r.masterLogOnly||r.caves&&r.cavesPhase!=null&&r.cavesPhase!=='running'
+})
 const items=ref<Backup[]>([]),task=ref(''),message=ref(''),error=ref('')
 const sending=ref(false),ready=ref(false),saving=ref(false),failed=ref(false)
 const transfer=ref<''|'upload'|'submit'>('')
@@ -288,7 +296,13 @@ async function migrate(b:Backup){
 }
 async function rewind(){
   const r=room.value,n=count.value
-  if(r&&await controls.requestConfirm('确认游戏回档','「'+r.name+'」会先备份磁盘上的进度，再向地面提交回退 '+n+' 次保存的请求。在线玩家可能断线，未保存的进度无法保留。','提交回档','error')&&current(r)&&!blocked.value&&room.value?.phase==='running')void load('rewind',String(n))
+  if(!r||rewindBlocked.value)return
+  if(!await controls.requestConfirm('确认游戏回档','「'+r.name+'」会先备份磁盘上的进度，再向地面提交回退 '+n+' 次保存的请求。在线玩家可能断线，未保存的进度无法保留。','提交回档','error'))return
+  if(!current(r)||blocked.value||rewindBlocked.value||r.runtimeRev!==room.value?.runtimeRev){
+    error.value='世界状态已变化，请刷新后重新确认。'
+    return
+  }
+  void load('rewind',String(n))
 }
 </script>
 <template>
@@ -302,7 +316,7 @@ async function rewind(){
         </div>
         <div class="actions">
           <NButton :disabled="sending||!!transfer" @click="refreshLists()">刷新列表</NButton>
-          <NButton type="primary" :disabled="blocked||(active&&room.phase!=='running')" :loading="!!task" @click="load('create')">
+          <NButton type="primary" :disabled="blocked||backupPending" :loading="!!task" @click="load('create')">
             <template #icon><Archive :size="17"/></template>{{task?'正在'+task:'立即备份'}}
           </NButton>
         </div>
@@ -399,9 +413,10 @@ async function rewind(){
     <article v-else-if="tab==='history'">
       <div class="row"><h2><History/> 游戏回档</h2>
         <div class="picker"><NSelect aria-label="回退次数" v-model:value="count" :options="options([1,2,3,4,5,6,7,8,9,10],n=>'回退 '+n+' 次保存')"/>
-        <NButton type="error" secondary :disabled="blocked||room.phase!=='running'" @click="rewind">游戏回档</NButton></div>
+        <NButton type="error" secondary :disabled="blocked||rewindBlocked" @click="rewind">游戏回档</NButton></div>
       </div>
-      <p>房间运行且地面控制台就绪后可用。回档前会自动备份已落盘进度。下方时间仅供参考，游戏按保存次数和最近保存时间决定回档位置。</p>
+      <p v-if="room.caves&&room.cavesPhase!=null&&room.cavesPhase!=='running'" class="notice">此房间启用了洞穴。请先启动地面和洞穴，等两个世界都就绪后再回档。</p>
+      <p>所有启用的世界运行且地面控制台就绪后可用。回档前会自动备份已落盘进度。下方时间仅供参考，游戏按保存次数和最近保存时间决定回档位置。</p>
       <div v-if="!snapshots.length" class="empty">暂未识别到地面快照，请确认世界已保存。</div>
       <div v-for="s in snapshots" :key="s.number" class="row record"><strong>{{stamp(s.at)}}</strong><small>地面快照 #{{s.number}} · {{format(s.bytes)}}</small></div>
     </article>

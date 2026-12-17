@@ -12,7 +12,7 @@ function needsRooms(url:string,body:RequestInit['body']){
   const [scope,op,,action]=body.split('\n')
   if(scope==='preset'&&op==='list')return false
   if(scope==='catalog'||scope==='schema')return false
-  if(scope==='runtime')return !['logs','history','players'].includes(action)
+  if(scope==='runtime')return !['logs','history','players'].includes(action)&&!/^(journal|alerts)(:|$)/.test(action)
   if(scope==='archive')return action!=='list'
   if(scope==='tasks')return op!=='inspect'
   return true

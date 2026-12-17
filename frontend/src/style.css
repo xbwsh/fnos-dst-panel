@@ -9,6 +9,10 @@ aside{background:#102f2c;color:white;display:flex;flex-direction:column;height:1
 nav a,.nav-toggle{color:#d3e4df;margin-bottom:6px;cursor:pointer}
 nav a:hover,.nav-toggle:hover,nav .router-link-active{background:#25544c;color:white}
 nav svg,.nav-toggle svg{width:20px}
+.overview-link{position:relative}
+.nav-alert{margin-left:auto;min-width:22px;text-align:center;background:#ffe2b7;color:#613500;font-size:12px;font-variant-numeric:tabular-nums;padding:1px 5px;border-radius:var(--dst-radius-pill)}
+.collapsed .nav-alert{position:absolute;top:5px;right:10px;min-width:9px;height:9px;padding:0;font-size:0}
+.nav-drawer .nav-alert{margin-left:0}
 .nav-toggle{margin-top:auto;justify-content:center}
 aside{overflow-y:auto}
 .sidebar-meta{display:grid;justify-items:center;gap:4px;border-top:1px solid #ffffff26;padding-top:12px}

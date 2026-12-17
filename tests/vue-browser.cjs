@@ -522,7 +522,7 @@ async function test(browser,scenario){
    if(width===390)assert.ok(dimensions.form>0)
  }
  for(const [w,h] of [[1920,1080],[1440,900],[1366,768],[390,720],[1180,820]])await checkEditor(w,h)
- if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.22.0.png'})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/editor-0.23.0.png'})
  await radius('.roomSection','12px')
  async function checkGuide(parent){
    await page.locator('#tokenGuideTitle').click()
@@ -578,7 +578,7 @@ async function test(browser,scenario){
  await enableMod('123').uncheck()
  assert(await page.locator('#includeMods').isHidden())
  await enableMod('123').check()
- if(process.env.WORLD_PREVIEW)await page.screenshot({path:'dist/shared-mods-0.22.0.png'})
+ if(process.env.WORLD_PREVIEW)await page.screenshot({path:'dist/shared-mods-0.23.0.png'})
  await page.locator('#tabM').click()
  await page.locator('.worldCard').first().waitFor()
  assert.equal(await page.evaluate(()=>document.documentElement.scrollHeight-innerHeight),0)
@@ -618,7 +618,7 @@ async function test(browser,scenario){
    await page.waitForTimeout(250)
    assert(await presets.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
    assert(await page.locator('#worldPanel').evaluate(el=>el.scrollWidth<=el.clientWidth+1))
-   if(process.env.WORLD_PREVIEW)await page.screenshot({path:'dist/world-presets-0.22.0-'+width+'.png'})
+   if(process.env.WORLD_PREVIEW)await page.screenshot({path:'dist/world-presets-0.23.0-'+width+'.png'})
  }
  const presetAction=async label=>{
    await presets.locator('[aria-label="管理所选预设"]').click()
@@ -663,7 +663,7 @@ async function test(browser,scenario){
    assert.ok(layout.columns>=min&&layout.width<400)
    if(width===1920){
      await page.locator('.worldCard img').first().evaluate(img=>img.decode())
-     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.22.0.png'})
+     if(process.env.PREVIEW)await grid.screenshot({path:'dist/world-0.23.0.png'})
      await page.locator('#worldSearch').fill('season_start')
      await page.locator('#generation').click()
      await page.locator('#worldSearch').fill('season_start')
@@ -723,7 +723,7 @@ async function test(browser,scenario){
    assert.ok(await page.locator('#starPanel').evaluate(el=>el.scrollWidth<=el.clientWidth))
    const card=page.locator('#jitPanel')
    assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth))
-   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.22.0-'+width+'.png'})
+   if(process.env.PREVIEW)await card.screenshot({path:'dist/jit-card-0.23.0-'+width+'.png'})
  }
  assert.equal(await page.locator('#jitPanel .jitCredit a').getAttribute('href'),'https://github.com/fesily/DontStarveLuaJIT2')
  assert.match(await page.locator('#jitPanel .jitWarning').innerText(),/「璇儿」模组与 LuaJIT 同时启用/)
@@ -861,7 +861,7 @@ async function test(browser,scenario){
  await page.locator('.shell:not(.dark)').waitFor()
  await page.waitForTimeout(350)
  await checkFixedHeader()
- if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.22.0.png',fullPage:true})
+ if(process.env.PREVIEW)await page.screenshot({path:'dist/monitor-0.23.0.png',fullPage:true})
  for(const n of ['5','15','30','60'])await pick('趋势时间范围','最近 '+n+' 分钟')
  for(const i of ['CPU 趋势','内存趋势','模拟速度趋势','实体趋势','玩家趋势'])await pick('趋势指标',i)
  await page.getByText('玩家峰值 2 人').waitFor()
@@ -972,7 +972,7 @@ async function test(browser,scenario){
   const old=page.viewportSize()
   await page.setViewportSize({width:1440,height:1100})
   await page.waitForTimeout(400)
-  await archive.screenshot({path:'dist/backup-plan-0.22.0.png',animations:'disabled'})
+  await archive.screenshot({path:'dist/backup-plan-0.23.0.png',animations:'disabled'})
   await page.setViewportSize(old)
  }
  await pick('保留数量','1 份')
@@ -1000,7 +1000,7 @@ async function test(browser,scenario){
  if(process.env.BACKUP_PREVIEW){
   await archive.evaluate(el=>el.scrollIntoView({block:'start'}))
   await page.waitForTimeout(300)
-  await page.screenshot({path:'dist/backup-mobile-0.22.0.png',animations:'disabled'})
+  await page.screenshot({path:'dist/backup-mobile-0.23.0.png',animations:'disabled'})
  }
  if(process.env.DRAWER_PREVIEW){
   backupMessage=''
@@ -1011,10 +1011,10 @@ async function test(browser,scenario){
   await archive.getByText('每 3 小时 · 保留 24 份',{exact:true}).waitFor()
   await page.locator('.page-content').evaluate(el=>el.scrollTop=0)
   await page.mouse.move(389,0)
-  await page.screenshot({path:'dist/drawer-closed-0.22.0.png',animations:'disabled'})
+  await page.screenshot({path:'dist/drawer-closed-0.23.0.png',animations:'disabled'})
   await openDrawer()
   await drawer.locator('.brand img').evaluate(img=>img.decode())
-  await page.screenshot({path:'dist/drawer-open-0.22.0.png',animations:'disabled'})
+  await page.screenshot({path:'dist/drawer-open-0.23.0.png',animations:'disabled'})
   await page.keyboard.press('Escape')
   await drawerClosed()
  }
@@ -1226,7 +1226,7 @@ async function test(browser,scenario){
      await page.setViewportSize({width,height:width===390?1700:1080})
      await settings.screenshot({path:'dist/proxy-'+width+'.png'})
    }
-   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.22.0.png'})
+   if(process.env.PREVIEW&&width===1280)await page.screenshot({path:'dist/network-0.23.0.png'})
  }
  await page.setViewportSize({width:390,height:820})
  await proxy.fill('other.test')
@@ -1270,7 +1270,7 @@ async function test(browser,scenario){
  }))
  if(process.env.MOD_PREVIEW){
    await page.waitForTimeout(450)
-   await page.screenshot({path:'dist/mods-0.22.0.png'})
+   await page.screenshot({path:'dist/mods-0.23.0.png'})
  }
  await page.locator('.catalog-open').click()
  await profile.getByText('98.0%',{exact:true}).waitFor()
@@ -1509,7 +1509,7 @@ async function test(browser,scenario){
  console.log('Vue gateway CSP, navigation, edit, tools, token, mobile OK')
 }
 chromium.launch({channel:process.env.BROWSER_CHANNEL||'msedge'}).then(async b=>{try{
-  const cases=['archives','mods','controls','navigation','main']
+  const cases=['archives','mods','controls','navigation','shards','main']
   const selected=process.argv.slice(2)
   for(const scenario of selected.length?selected:cases){
     assert(cases.includes(scenario))

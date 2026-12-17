@@ -5,6 +5,7 @@ import {NSelect,NButton} from 'naive-ui'
 import {usePanel} from '../stores/panel'
 import {usePageRefresh} from '../interactions'
 import {runtime,postRoom,size,type History} from '../api'
+import {engine,phaseText,separate} from '../roomRuntime'
 import Device from './Device.vue'
 import {Activity,Server} from '@lucide/vue'
 import {assess,simulation} from '../assess'
@@ -55,7 +56,8 @@ function freshness(n:number|null){
 
 const historyError=ref(''),error=ref(''),message=ref(''),busy=ref(false)
 let seq=0,trendRequest:Promise<void>|undefined
-watch(()=>[room.value?.id,room.value?.rev,room.value?.phase].join('/'),()=>{
+watch(()=>[room.value?.id,room.value?.rev,room.value?.runtimeRev,room.value?.phase].join('/'),()=>{
+  ++seq
   history.value={}
   historyError.value=''
   message.value=''
@@ -150,6 +152,7 @@ const pct=(n:number|null)=>n==null?'—':n.toFixed(1)+'%'
  <div><small>内存合计</small><b>{{size(room.rss)}}</b></div>
  <div><small>本次运行</small><b>{{duration(room.uptime)}}</b></div>
 </div>
+<p v-if="separate(room)&&room.cavesPhase!=='running'">地面{{phaseText(room.masterPhase!)}} · 洞穴{{phaseText(room.cavesPhase!)}}。<RouterLink to="/" class="primary">管理世界</RouterLink></p>
 <p v-if="room.phase!=='running'" class="notice">{{room.phase==='starting'?'世界加载中，正在采集进程数据。':'世界响应尚未确认，请检查下方诊断和房间日志。'}}</p>
 <article v-else-if="focusReport" class="mb-4 report">
  <h3>{{focusReport.verdict}}</h3>
@@ -173,7 +176,8 @@ const pct=(n:number|null)=>n==null?'—':n.toFixed(1)+'%'
    <span class="badge" :class="{warn:s.slow>=3||['console','timer','timeout','interval','stalled'].includes(s.sampleState),good:s.samples>=5&&s.speed!=null&&s.speed>=95}">{{simulation(s)}}</span>
   </div>
   <p>{{s.day==null?'世界时间暂不可用':'第 '+s.day+' 天 · '+(seasons[s.season]??'季节未知')+' · '+(periods[s.period]??'时段未知')}}</p>
-  <small>{{room.reverted||!room.jit?'原版 Lua':s.world==='Master'?room.masterVm:room.cavesVm}}</small>
+  <small>{{engine(room,s.world)}}</small>
+  <p v-if="s.world==='Caves'&&room.cavesFallback" class="notice">洞穴回退原版 · {{room.cavesFallback}}</p>
   <div class="detail">进程 CPU / 内存 <b>{{pct(s.cpu)}} / {{size(s.rss)}}</b></div>
   <div class="detail">模拟速度 <b :class="{warn:s.slow>=3}">{{pct(s.speed)}}</b></div>
   <div class="detail">实体数 <b>{{s.entities??'—'}}</b></div>

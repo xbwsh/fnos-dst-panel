@@ -120,7 +120,7 @@ function viewLog(r){
  const turn=++logSeq
  const pre=el('output'),follow=el('follow'),resume=el('resumeLog')
  let latest=[],unread=0,changed=false
- put('logTitle',r.name+' · 房间日志')
+ put('logTitle',r.name+' · 实时日志')
  put('logState','正在读取…')
  put('output','')
  follow.checked=true

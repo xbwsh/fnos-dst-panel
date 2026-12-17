@@ -172,8 +172,8 @@ GitHub
 <label>人数上限<select id="players"><option value="1">1 人</option><option value="2">2 人</option><option value="3">3 人</option><option value="4">4 人</option><option value="5">5 人</option><option value="6" selected>6 人</option></select></label>
 <div class="options wide"><label class="toggle"><input type="checkbox" id="caves" checked>启用洞穴</label><label class="toggle"><input type="checkbox" id="pause" checked>无人暂停</label><label class="toggle"><input type="checkbox" id="pvp">玩家对战</label></div>
 <small class="wide" id="portNote">保存时自动分配独立端口，保存后可手动启动房间。</small>
-<label class="wide toggle"><input type="checkbox" id="autoRestart">崩溃后自动重启整个房间</label>
-<small class="wide">意外退出后依次等待 5、15、45 秒，最多重试 3 次。手动停止和停用应用时不会重启。</small>
+<label class="wide toggle"><input type="checkbox" id="autoRestart">崩溃后自动恢复</label>
+<small class="wide">洞穴异常时只重启洞穴，地面异常时恢复房间。依次等待 5、15、45 秒，最多重试 3 次。手动停止后不重启。</small>
 </section>
 <section class="roomSection"><h3 class="wide">访问与引擎</h3>
 <div class="secret"><label for="roomPass">房间密码</label>

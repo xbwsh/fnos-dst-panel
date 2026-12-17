@@ -8,6 +8,7 @@ const controls=inject(controlsKey)!
 import {House,Users,MemoryStick,LoaderCircle} from '@lucide/vue'
 import {usePanel} from '../stores/panel'
 import {size,runtime,type RoomIssue} from '../api'
+import {phaseText,separate,masterRunning,engine} from '../roomRuntime'
 const panel=usePanel()
 const issues=computed<RoomIssue[]>(()=>panel.management?.roomIssues??[])
 const stopping=ref<number>()
@@ -28,9 +29,8 @@ async function stopIssue(room:RoomIssue){
   catch(e){stopError.value=(e as Error).message}
   finally{stopping.value=undefined}
 }
-const running=computed(()=>panel.rooms.filter(r=>r.phase==='running'))
+const running=computed(()=>panel.rooms.filter(masterRunning))
 const online=computed(()=>running.value.some(r=>r.online==null)?'同步中':running.value.reduce((n,r)=>n+(r.online??0),0))
-const phases:Record<string,string>={'':'已关闭',running:'运行中',starting:'开启中',stopping:'关闭中',failed:'异常退出',timeout:'退出超时',backoff:'等待重试',unconfirmed:'等待响应',restarting:'重启中'}
 </script>
 <template>
 <div v-if="panel.device" class="metrics">
@@ -48,7 +48,7 @@ const phases:Record<string,string>={'':'已关闭',running:'运行中',starting:
   <article v-for="issue in issues" :key="'issue-'+issue.id" class="room-issue">
     <div class="flex justify-between gap-3 items-center">
       <h3>房间 #{{issue.id}} · 配置异常</h3>
-      <span v-if="issue.active" class="badge warn">{{phases[issue.phase]??'运行状态未知'}}</span>
+      <span v-if="issue.active" class="badge warn">{{phaseText(issue.phase)}}</span>
     </div>
     <p class="notice" role="alert">{{issue.message}}</p>
     <p>请检查该房间的配置和存储状态，修复后刷新页面。</p>
@@ -61,25 +61,26 @@ const phases:Record<string,string>={'':'已关闭',running:'运行中',starting:
   <article v-for="room in panel.rooms" :key="room.id">
     <div class="flex justify-between gap-3 items-center">
       <h3>{{room.name}}</h3>
-      <span class="badge" role="status" :class="{good:room.phase==='running',warn:['failed','timeout'].includes(room.phase)}">
+      <span class="badge" role="status" :class="{good:masterRunning(room)&&room.cavesPhase!=='failed',warn:['failed','timeout','unconfirmed'].includes(room.phase)||room.cavesPhase==='failed'}">
         <LoaderCircle v-if="room.phase==='starting'" class="room-spinner" :size="15" aria-hidden="true"/>
-        {{phases[room.phase]??'未知'}}
+        {{masterRunning(room)&&separate(room)&&room.cavesPhase!=='running'?'地面运行中':phaseText(room.phase)}}
       </span>
     </div>
-    <p>地面 {{room.port}}　{{room.caves?'洞穴 '+(room.port+1):'仅地面'}}</p>
+    <p v-if="!separate(room)">地面 {{room.port}}　{{room.caves?'洞穴 '+(room.port+1):'仅地面'}}</p>
     <div class="room-body"><div>
     <DirectConnect :key="room.rev" :room="room"/>
     <p v-if="room.masterLogOnly || room.cavesLogOnly" class="notice">{{ [room.masterLogOnly?'地面':'',room.cavesLogOnly?'洞穴':''].filter(Boolean).join('、') }}已通过日志确认启动，控制台待响应。</p>
-    <div class="detail">在线玩家 <b>{{room.phase==='running'?(room.online??'同步中'):0}} / {{room.players}}</b></div>
+    <div class="detail">在线玩家 <b>{{masterRunning(room)?(room.online??'同步中'):0}} / {{room.players}}</b></div>
     </div><div>
-    <p>{{room.token?(room.shared?'全局令牌':'独立令牌'):'待配置令牌'}} · {{room.locked?'需要密码':'公开加入'}}</p>
-    <p v-if="room.phase==='starting'||room.phase==='unconfirmed'">地面 {{room.masterReady?'就绪':'等待响应'}} <span v-if="room.caves"> · 洞穴 {{room.cavesReady?'就绪':'等待响应'}}</span></p>
+    <p>{{room.token?(room.shared?'全局令牌':'独立令牌'):'待配置令牌'}} · {{room.locked?'需要密码':'公开加入'}}<span v-if="room.auto"> · 自动恢复已开启</span></p>
+    <p v-if="!separate(room)&&(room.phase==='starting'||room.phase==='unconfirmed')">地面 {{room.masterReady?'就绪':'等待响应'}} <span v-if="room.caves"> · 洞穴 {{room.cavesReady?'就绪':'等待响应'}}</span></p>
+    <p v-if="room.phase==='backoff'" class="notice">房间将在约 {{room.wait}} 秒后重试 · 第 {{room.retries}} / 3 次</p>
     <template v-if="room.jit">
       <p>已选 {{room.starvejit?'StarveJIT':'JIT2'}}</p>
-      <p v-if="room.reverted" class="notice">{{ room.phase==='running'?'已回退原版':'上次回退' }}　{{room.fallbackReason}}</p>
-      <template v-if="room.phase==='running'">
-        <div class="detail">地面引擎 <b>{{room.reverted?'原版 Lua':room.masterVm}}</b></div>
-        <div v-if="room.caves" class="detail">洞穴引擎 <b>{{room.reverted?'原版 Lua':room.cavesVm}}</b></div>
+      <p v-if="room.reverted" class="notice">{{ masterRunning(room)?'已回退原版':'上次回退' }}　{{room.fallbackReason}}</p>
+      <template v-if="!separate(room)&&room.phase==='running'">
+        <div class="detail">地面引擎 <b>{{engine(room,'Master')}}</b></div>
+        <div v-if="room.caves" class="detail">洞穴引擎 <b>{{engine(room,'Caves')}}</b></div>
       </template>
     </template>
     </div></div>

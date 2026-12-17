@@ -44,6 +44,15 @@ export interface RoomIssue {
   phase:string
   rev?:string
 }
+export type JournalSource='Master'|'Caves'|'Room'
+export interface JournalRecord {
+  id:string
+  time:number
+  shard:JournalSource
+  level:'info'|'warning'|'error'
+  message:string
+  ack?:boolean
+}
 export interface Workshop {
   queueError?:string
   tasks?:ModTask[]
@@ -64,6 +73,19 @@ export interface Room {
   id:number
   name:string
   phase:string
+  runtimeRev?:string
+  masterPhase?:string
+  cavesPhase?:string
+  cavesRetries?:number
+  cavesWait?:number
+  cavesError?:string
+  cavesFallback?:string
+  auto?:boolean
+  retries?:number
+  wait?:number
+  alertCount?:number
+  lastAlert?:JournalRecord|null
+  journalError?:boolean
   players:number
   online:number|null
   port:number
@@ -109,7 +131,8 @@ export async function readDevice(signal:AbortSignal):Promise<Device>{
   if(typeof data?.writable!=='boolean')throw Error('设备数据不完整')
   return data
 }
-export type Operation='start'|'restart'|'stop'|'force'|'history'|'lua-test'
+export type WorldOp='start-master'|'restart-master'|'stop-master'|'start-caves'|'restart-caves'|'stop-caves'|'force-caves'
+export type Operation='start'|'restart'|'stop'|'force'|'history'|'lua-test'|WorldOp|'journal'|'alerts'|`journal:${string}`|`alerts:${string}`|`ack:${string}`
 export type WorldPreview={draftId:number;worldM:string;worldC:string;count:number;locked:boolean}
 export async function postRoom(body:string){
   const response=await panelFetch('/app/dstpanel/api/rooms',{
@@ -127,4 +150,7 @@ export async function readRoomPassword(room:Room):Promise<string>{
   if(typeof password!=='string'||!password||/[\r\n]/.test(password))throw Error('无法读取房间密码，请刷新后重试')
   return password
 }
-export const runtime=(r:Pick<Room,'id'|'rev'>,op:Operation)=>postRoom(['runtime',r.id,r.rev,op].join('\n'))
+export function runtime(r:Pick<Room,'id'|'rev'|'runtimeRev'>,op:Operation){
+  const revision=r.runtimeRev&&/^(start|restart|stop|force)-(master|caves)$/.test(op)?':'+r.runtimeRev:''
+  return postRoom(['runtime',r.id,r.rev,op+revision].join('\n'))
+}

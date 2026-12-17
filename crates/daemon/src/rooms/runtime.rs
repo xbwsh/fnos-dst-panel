@@ -1,6 +1,8 @@
 //! One worker owns the child handles and a shared maintenance lock until all shards exit.
 use super::*;
+mod journal;
 mod monitor;
+mod supervisor;
 use dst_protocol::stopping;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -11,11 +13,19 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use supervisor::Cave;
 
 #[derive(Default)]
 struct State {
     phase: &'static str,
     run_id: u64,
+    worker_live: bool,
+    config: Option<PathBuf>,
+    capture_id: [u64; 2],
+    readers: [Option<std::sync::mpsc::Receiver<()>>; 2],
+    has_caves: bool,
+    cave: Cave,
+    rev: u128,
     command: &'static str,
     lines: VecDeque<String>,
     engine_events: VecDeque<String>,
@@ -25,23 +35,72 @@ struct State {
     retry_at: Option<Instant>,
 }
 impl State {
-    fn reported(&self) -> &'static str {
+    fn changed(&mut self) {
+        // Invalidate confirmations and in-flight backup fingerprints even
+        // when the replacement process quickly returns to the same phase.
+        self.run_id = self.run_id.wrapping_add(1);
+        self.rev = (self.rev + 1).max(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+        );
+    }
+    fn can_rewind(&self) -> bool {
+        self.reported() == "running"
+            && self.command.is_empty()
+            && (!self.has_caves || self.cave_phase() == "running")
+            && !self.monitor.log_only("Master")
+    }
+    fn master_phase(&self) -> &'static str {
         if self.phase == "running" {
-            self.monitor.ready_phase()
+            self.monitor.shard_phase("Master")
+        } else {
+            self.phase
+        }
+    }
+    fn cave_phase(&self) -> &'static str {
+        if self.cave.phase == "running" {
+            if matches!(self.phase, "stopping" | "restarting" | "timeout") {
+                self.phase
+            } else {
+                self.monitor.shard_phase("Caves")
+            }
+        } else {
+            self.cave.phase
+        }
+    }
+    fn reported(&self) -> &'static str {
+        if self.worker_live && matches!(self.phase, "" | "failed") {
+            return "stopping";
+        }
+        if self.phase == "running" {
+            if self.cave.phase == "starting" {
+                "starting"
+            } else {
+                self.monitor.ready_phase()
+            }
         } else {
             self.phase
         }
     }
 }
-pub(super) fn overview(id: u16) -> String {
+pub(super) fn forget_journal(config: &Path) {
+    journal::forget(config)
+}
+pub(super) fn overview(id: u16, config: &Path) -> String {
+    let alerts = journal::overview(config);
     let s = session(id);
     let state = s.lock().unwrap();
     let wait = state
         .retry_at
         .map(|t| t.saturating_duration_since(Instant::now()).as_secs() + 1)
         .unwrap_or(0);
+    let cave_wait = state.cave.retry_at.map_or(0, |t| {
+        t.saturating_duration_since(Instant::now()).as_secs() + 1
+    });
     format!(
-        r#""phase":{},"retries":{},"wait":{wait},"reverted":{},"fallbackReason":{},"vm":{},"masterReady":{},"cavesReady":{},"masterLogOnly":{},"cavesLogOnly":{},{}"#,
+        r#""phase":{},"retries":{},"wait":{wait},"reverted":{},"fallbackReason":{},"vm":{},"masterReady":{},"cavesReady":{},"masterLogOnly":{},"cavesLogOnly":{},"masterPhase":{},"cavesPhase":{},"cavesWait":{cave_wait},"cavesRetries":{},"cavesError":{},"cavesFallback":{},"runtimeRev":"{:x}",{alerts},{}"#,
         quote(state.reported()),
         state.retries,
         state.fallback_reason.is_some(),
@@ -51,6 +110,12 @@ pub(super) fn overview(id: u16) -> String {
         state.monitor.ready("Caves"),
         state.monitor.log_only("Master"),
         state.monitor.log_only("Caves"),
+        quote(state.master_phase()),
+        quote(state.cave_phase()),
+        state.cave.retries,
+        quote(&state.cave.error),
+        quote(&state.cave.fallback),
+        state.rev,
         state.monitor.overview()
     )
 }
@@ -69,24 +134,24 @@ pub(super) fn backup_epoch(id: u16) -> Result<Option<u64>> {
     let state = session.lock().unwrap();
     match state.reported() {
         "" | "failed" => Ok(None),
-        "running" if state.command.is_empty() => Ok(Some(state.run_id)),
+        "running" if state.command.is_empty() && !state.cave.changing() => Ok(Some(state.run_id)),
         _ => Err("请等待地面和已启用的洞穴就绪，或正常停服后再备份"),
     }
 }
 pub(super) fn forget(id: u16) {
     SESSIONS.lock().unwrap().remove(&id);
 }
+pub(super) fn can_rewind(id: u16) -> bool {
+    let s = session(id);
+    let state = s.lock().unwrap();
+    state.can_rewind()
+}
 pub(super) fn rewind(id: u16, count: u8) -> Result<()> {
     let (tx, rx) = std::sync::mpsc::channel();
     {
         let session = session(id);
         let mut state = session.lock().unwrap();
-        if !(1..=10).contains(&count)
-            || state.reported() != "running"
-            || !state.command.is_empty()
-            || state.monitor.log_only("Master")
-            || stopping()
-        {
+        if !(1..=10).contains(&count) || !state.can_rewind() || stopping() {
             return Err("请等待地面控制台就绪，未发送回档指令");
         }
         state.monitor.rewind = Some((count, Instant::now(), tx));
@@ -98,10 +163,32 @@ pub(super) fn rewind(id: u16, count: u8) -> Result<()> {
     }
 }
 pub(super) fn active(id: u16) -> bool {
-    !matches!(status(id), "" | "failed")
+    let s = session(id);
+    let state = s.lock().unwrap();
+    state.worker_live || !matches!(state.phase, "" | "failed")
 }
 fn log(s: &Session, line: String) {
+    let (name, text) = if let Some(msg) = line.strip_prefix("Master ") {
+        ("Master", msg)
+    } else if let Some(msg) = line.strip_prefix("Caves ") {
+        ("Caves", msg)
+    } else {
+        ("Room", line.as_str())
+    };
     let mut state = s.lock().unwrap();
+    if let Some(cfg) = &state.config {
+        journal::line(cfg, name, text);
+    }
+    push(&mut state, line);
+}
+fn alert(s: &Session, name: &str, level: &str, msg: &str) {
+    let mut state = s.lock().unwrap();
+    if let Some(cfg) = &state.config {
+        journal::event(cfg, name, level, msg);
+    }
+    push(&mut state, format!("{name} · {msg}"));
+}
+fn push(state: &mut State, line: String) {
     // Keep loader failures visible when map generation scrolls them out of the console.
     if [
         "error while loading shared libraries",
@@ -132,7 +219,8 @@ fn log(s: &Session, line: String) {
     }
     state.lines.push_back(line);
 }
-fn capture(mut input: io::PipeReader, s: Session, name: &str, secrets: Vec<String>) {
+fn capture(input: io::PipeReader, s: Session, name: &str, secrets: Vec<String>, serial: u64) {
+    let mut input = input.chain(&b"\n"[..]);
     let mut buf = [0u8; 4096];
     let mut pending = Vec::new();
     let mut overflow = false;
@@ -143,13 +231,29 @@ fn capture(mut input: io::PipeReader, s: Session, name: &str, secrets: Vec<Strin
         for &b in &buf[..n] {
             if b == b'\n' {
                 let line = String::from_utf8_lossy(&pending);
-                if !overflow && s.lock().unwrap().monitor.consume(name, &line) {
+                let mut state = s.lock().unwrap();
+                if state.capture_id[usize::from(name == "Caves")] != serial {
+                    return;
+                }
+                if !overflow && state.monitor.consume(name, &line) {
                     pending.clear();
                     continue;
                 }
+                let lower = line.to_ascii_lowercase();
                 let text = if overflow {
                     "[超长日志已省略]".into()
-                } else if secrets.iter().any(|x| !x.is_empty() && line.contains(x)) {
+                } else if secrets.iter().any(|x| !x.is_empty() && line.contains(x))
+                    || [
+                        "cluster_token",
+                        "cluster_password",
+                        "cluster_key",
+                        "authorization:",
+                        "access_token=",
+                        "apikey=",
+                    ]
+                    .iter()
+                    .any(|word| lower.contains(word))
+                {
                     "[含敏感配置的日志已隐藏]".into()
                 } else {
                     let text = line.trim();
@@ -162,7 +266,10 @@ fn capture(mut input: io::PipeReader, s: Session, name: &str, secrets: Vec<Strin
                     }
                 };
                 if !text.is_empty() {
-                    log(&s, format!("{name} · {text}"))
+                    if let Some(cfg) = &state.config {
+                        journal::line(cfg, name, &text);
+                    }
+                    push(&mut state, format!("{name} · {text}"))
                 }
                 overflow = false;
                 pending.clear();
@@ -174,11 +281,13 @@ fn capture(mut input: io::PipeReader, s: Session, name: &str, secrets: Vec<Strin
         }
     }
 }
+#[derive(Clone)]
 struct Plan {
     root: PathBuf,
     bin: PathBuf,
     id: u16,
     caves: bool,
+    configured: bool,
     auto: bool,
     module: Option<PathBuf>,
     star: bool,
@@ -301,23 +410,34 @@ fn stage_runtime(plan: &Plan, module: &Path) -> Result<PathBuf> {
         if shard == "Caves" && !plan.caves {
             continue;
         }
-        let ids = mods::list(&cfg, shard)?;
-        mods::check(&cfg, shard, &ids)?;
-        private_dir(&run.join(shard))?;
-        write(
-            run.join(shard).join("modoverrides.lua"),
-            &mods::configured(&cfg, shard, &ids, Some(JIT2_MOD))?,
-        )?;
-        mod_link(&cfg, &dir, &run, shard, true)?;
+        stage_jit_shard(&cfg, &dir, &run, shard)?;
     }
     Ok(run.join("bin64"))
+}
+fn stage_jit_shard(cfg: &Path, dir: &Path, run: &Path, shard: &str) -> Result<()> {
+    if run.is_symlink() || !run.is_dir() {
+        return Err(IO);
+    }
+    let ids = mods::list(cfg, shard)?;
+    mods::check(cfg, shard, &ids)?;
+    private_dir(&run.join(shard))?;
+    let target = run.join(shard).join("modoverrides.lua");
+    let content = mods::configured(cfg, shard, &ids, Some(JIT2_MOD))?;
+    if disk(target.try_exists())? {
+        if read(target)? != content {
+            return Err("临时模组配置已变化，请重启房间");
+        }
+    } else {
+        write(target, &content)?;
+    }
+    mod_link(cfg, dir, run, shard, true)
 }
 fn restore_mods(plan: &Plan) -> Result<()> {
     let cfg = room(&plan.root.join("rooms"), plan.id).join("config");
     let dir = room(&plan.root.join("worlds"), plan.id);
     let run = runtime_dir(&plan.root, plan.id);
     for shard in ["Master", "Caves"] {
-        if shard == "Caves" && !plan.caves {
+        if shard == "Caves" && !plan.caves && !run.join("Caves").is_dir() {
             continue;
         }
         mod_link(&cfg, &dir, &run, shard, false)?;
@@ -620,7 +740,42 @@ fn launch_rechecks_dependencies_on_each_enabled_shard() {
     assert!(error.contains("地面") && error.contains("703"));
     fs::remove_dir_all(base).unwrap();
 }
+// Only touch files and ports owned by this shard. Master can be live.
+fn stage_shard(base: &Path, id: u16, name: &str, ids: &[String]) -> Result<()> {
+    let port = game_port(id) + u16::from(name == "Caves");
+    let steam = 27016 + 2 * (port - 10999);
+    let cluster = (name == "Master").then_some(10887 + id);
+    for p in [port, steam, steam + 1].into_iter().chain(cluster) {
+        UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, p))
+            .map_err(|_| "房间 UDP 端口被占用或无法绑定，请检查其他服务")?;
+    }
+    let room_dir = room(&base.join("rooms"), id);
+    let cfg = room_dir.join("config");
+    let dir = room(&base.join("worlds"), id);
+    let shard = dir.join(name);
+    let ugc = room_dir.join(".ugc");
+    if dir.is_symlink() || ugc.is_symlink() || cfg.join(name).is_symlink() {
+        return Err(IO);
+    }
+    private_dir(&shard)?;
+    crate::steam::workshop::stage(base, &ugc.join(name), ids)?;
+    mod_link(&cfg, &dir, &runtime_dir(base, id), name, false)?;
+    for file in ["server.ini", "worldgenoverride.lua"] {
+        if name == "Master"
+            && file == "worldgenoverride.lua"
+            && !disk(cfg.join(name).join(file).try_exists())?
+        {
+            continue;
+        }
+        link(&cfg.join(name).join(file), &shard.join(file))?;
+    }
+    Ok(())
+}
+#[cfg(test)]
 fn prepare(root: &Path, id: u16) -> ActionResult<Plan> {
+    prepare_for(root, id, true)
+}
+fn prepare_for(root: &Path, id: u16, both: bool) -> ActionResult<Plan> {
     let base = root.parent().ok_or(IO)?;
     let bin = base.join("installs/vanilla/bin64");
     let exe = bin.join("dontstarve_dedicated_server_nullrenderer_x64");
@@ -630,7 +785,8 @@ fn prepare(root: &Path, id: u16) -> ActionResult<Plan> {
     }
     let cfg = room(root, id).join("config");
     let ini = read(cfg.join("cluster.ini"))?;
-    let caves = boolean(field(&ini, "shard_enabled")?)?;
+    let configured = boolean(field(&ini, "shard_enabled")?)?;
+    let caves = both && configured;
     let token = if uses_global(&cfg)? {
         root.join("default.token")
     } else {
@@ -666,41 +822,22 @@ fn prepare(root: &Path, id: u16) -> ActionResult<Plan> {
     }
     let ugc = room(root, id).join(".ugc");
     private_dir(&ugc)?;
-    let mut ports = vec![10887 + id];
     for (name, ids) in shards {
-        let shard = dir.join(name);
-        private_dir(&shard)?;
-        crate::steam::workshop::stage(base, &ugc.join(name), &ids)?;
-        mod_link(&cfg, &dir, &runtime_dir(base, id), name, false)?;
-        for file in ["server.ini", "worldgenoverride.lua"] {
-            if name == "Master"
-                && file == "worldgenoverride.lua"
-                && !disk(cfg.join(name).join(file).try_exists())?
-            {
-                continue;
-            }
-            link(&cfg.join(name).join(file), &shard.join(file))?;
-        }
-        let port = game_port(id) + u16::from(name == "Caves");
-        let steam = 27016 + 2 * (port - 10999);
-        ports.extend([port, steam, steam + 1]);
-    }
-    for port in ports {
-        UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, port))
-            .map_err(|_| "房间 UDP 端口被占用或无法绑定，请检查其他服务")?;
+        stage_shard(base, id, name, &ids)?;
     }
     Ok(Plan {
         root: base.into(),
         bin,
         id,
         caves,
+        configured,
         auto: cfg.join(".auto").is_file(),
         module: None,
         star: super::starvejit(&cfg),
         compat: None,
         allow_fallback: !cfg.join(".strict").is_file(),
         secrets: vec![
-            token,
+            token.trim().into(),
             field(&ini, "cluster_password")?.into(),
             field(&ini, "cluster_key")?.into(),
         ],
@@ -788,7 +925,18 @@ fn launch(plan: &Plan, s: &Session, name: &'static str) -> io::Result<Child> {
     }
     let secrets = plan.secrets.clone();
     let sink = s.clone();
-    thread::Builder::new().spawn(move || capture(r, sink, name, secrets))?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let serial = {
+        let mut state = s.lock().unwrap();
+        state.readers[usize::from(name == "Caves")] = Some(rx);
+        let id = &mut state.capture_id[usize::from(name == "Caves")];
+        *id = id.wrapping_add(1);
+        *id
+    };
+    thread::Builder::new().spawn(move || {
+        capture(r, sink, name, secrets, serial);
+        let _ = tx.send(());
+    })?;
     let mut child = cmd.spawn()?;
     if let Err(e) = monitor::nonblocking(child.stdin.as_ref().unwrap()) {
         let _ = child.kill();
@@ -909,7 +1057,12 @@ impl Shutdown {
                 .send(s, name, child.stdin.as_mut());
         }
         if timeout {
-            log(s, "等待退出超过 30 秒，可继续等待或手动强制停止".into());
+            alert(
+                s,
+                "Room",
+                "warning",
+                "等待退出超过 30 秒，可继续等待或手动强制停止",
+            );
         }
     }
 }
@@ -979,34 +1132,30 @@ fn run(plan: &Plan, s: &Session, stopping: fn() -> bool) -> bool {
     let started = Instant::now();
     {
         let mut state = s.lock().unwrap();
-        state.run_id = state.run_id.wrapping_add(1);
-        state.monitor = monitor::Monitor::new(plan.caves);
+        state.changed();
+        state.cave = Cave::new(plan.caves);
+        state.monitor = monitor::Monitor::new(false);
     }
     let world_dir = room(&plan.root.join("worlds"), plan.id);
     let mut children = Vec::new();
     let mut failure = None;
     let mut closing = Shutdown::default();
-    for name in ["Master", "Caves"] {
-        if name == "Caves" && !plan.caves {
-            break;
-        }
-        match launch(plan, s, name) {
-            Ok(child) => {
-                log(s, format!("{name} 进程已启动，PID {}", child.id()));
-                children.push((name, child))
-            }
-            Err(e) => {
-                log(s, format!("{name} 启动失败，{e}"));
-                let shard = if name == "Master" { "地面" } else { "洞穴" };
-                failure = Some(format!("{shard}启动失败，{e}"));
-                break;
+    let mut cave_since = None;
+    let mut first = true;
+    let mut health = supervisor::Health::default();
+    match launch(plan, s, "Master") {
+        Ok(child) => {
+            log(s, format!("Master 进程已启动，PID {}", child.id()));
+            children.push(("Master", child));
+            let mut state = s.lock().unwrap();
+            if state.command.is_empty() {
+                state.phase = "running";
             }
         }
-    }
-    {
-        let mut state = s.lock().unwrap();
-        if state.command.is_empty() && failure.is_none() {
-            state.phase = "running"
+        Err(e) => {
+            let msg = format!("地面启动失败，{e}");
+            alert(s, "Master", "error", &msg);
+            failure = Some(msg);
         }
     }
     loop {
@@ -1014,33 +1163,66 @@ fn run(plan: &Plan, s: &Session, stopping: fn() -> bool) -> bool {
         if stopping() && command != "force" {
             command = "stop"
         }
-        children.retain_mut(|(name, child)| match child.try_wait() {
-            Ok(Some(code)) => {
-                log(s, format!("{name} 已退出，{code}"));
-                if closing.since.is_none() || !code.success() {
-                    failure.get_or_insert_with(|| {
-                        let shard = if *name == "Master" {
-                            "地面"
-                        } else {
-                            "洞穴"
-                        };
-                        let status = code
-                            .code()
-                            .map_or_else(|| code.to_string(), |c| format!("退出码 {c}"));
-                        format!(
-                            "{shard}启动后 {} 秒意外退出，{status}",
-                            started.elapsed().as_secs()
-                        )
-                    });
+        children.retain_mut(|(name, child)| {
+            let code = match child.try_wait() {
+                Ok(Some(code)) => code,
+                _ => return true,
+            };
+            // Give the reader time to preserve the last diagnostic, including
+            // a partial line. A descendant holding the pipe must not stall the room.
+            let i = usize::from(*name == "Caves");
+            let reader = s.lock().unwrap().readers[i].take();
+            if let Some(done) = reader {
+                if matches!(
+                    done.recv_timeout(Duration::from_millis(250)),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    log(s, format!("{name} 日志管道未关闭，末尾记录可能不完整"));
                 }
-                false
             }
-            _ => true,
+            let mut state = s.lock().unwrap();
+            state.capture_id[i] = state.capture_id[i].wrapping_add(1);
+            drop(state);
+            log(s, format!("{name} 已退出，{code}"));
+            if *name == "Caves"
+                && failure.is_none()
+                && closing.since.is_none()
+                && command.is_empty()
+            {
+                supervisor::exited(plan, s, code);
+            } else if command.is_empty() && closing.since.is_none() && failure.is_none() {
+                let status = code
+                    .code()
+                    .map_or_else(|| code.to_string(), |c| format!("退出码 {c}"));
+                let msg = format!(
+                    "地面启动后 {} 秒意外退出，{status}",
+                    started.elapsed().as_secs()
+                );
+                alert(s, "Master", "error", &msg);
+                failure = Some(msg);
+            } else if !code.success() && command != "force" && failure.is_none() {
+                let msg = format!("保存退出异常，{code}，请检查存档");
+                alert(s, name, "error", &msg);
+                failure = Some(msg);
+            }
+            false
         });
         let failed = failure.is_some();
         if children.is_empty() {
+            {
+                let mut state = s.lock().unwrap();
+                state.changed();
+                state.monitor = monitor::Monitor::default();
+                state.cave.phase = "";
+                state.cave.retry_at = None;
+                state.cave.error.clear();
+                state.cave.fallback.clear();
+                if state.phase == "running" {
+                    state.phase = "stopping";
+                }
+            }
             if plan.module.is_some() && restore_mods(plan).is_err() {
-                log(s, "恢复原版 Mod 链接失败，请检查房间目录".into());
+                alert(s, "Room", "error", "恢复原版 Mod 链接失败，请检查房间目录");
                 s.lock().unwrap().phase = "failed";
                 return false;
             }
@@ -1089,7 +1271,12 @@ fn run(plan: &Plan, s: &Session, stopping: fn() -> bool) -> bool {
                     return true;
                 }
                 drop(state);
-                log(s, "已达到连续重试上限，请检查日志后手动启动".into());
+                alert(
+                    s,
+                    "Master",
+                    "error",
+                    "已达到连续重试上限，请检查日志后手动启动",
+                );
                 state = s.lock().unwrap();
             }
             let restart = !failed && state.command == "restart" && !stopping();
@@ -1104,10 +1291,30 @@ fn run(plan: &Plan, s: &Session, stopping: fn() -> bool) -> bool {
             return restart;
         }
         if !failed && command.is_empty() && closing.since.is_none() {
-            let notice = s.lock().unwrap().monitor.tick(&mut children, &world_dir);
+            supervisor::tick(
+                plan,
+                s,
+                &mut children,
+                &mut closing,
+                &mut cave_since,
+                first && plan.caves,
+            );
+            first = false;
+            // Do not interleave probes with a partially written shutdown.
+            let count = if cave_since.is_some() {
+                1
+            } else {
+                children.len()
+            };
+            let notice = s
+                .lock()
+                .unwrap()
+                .monitor
+                .tick(&mut children[..count], &world_dir);
             if let Some(msg) = notice {
                 log(s, msg)
             }
+            health.check(s);
         } else {
             closing.tick(
                 s,
@@ -1129,15 +1336,34 @@ pub(super) fn action(root: &Path, input: &str) -> ActionResult<Option<String>> {
         .ok()
         .filter(|id| (1..=LIMIT).contains(id))
         .ok_or("房间编号无效")?;
-    if super::archive::busy(id) && matches!(*op, "start" | "restart") {
+    let (op, expected) = match op.split_once(':') {
+        Some((head, rev)) if head.ends_with("-master") || head.ends_with("-caves") => {
+            (head, Some(rev))
+        }
+        _ => (*op, None),
+    };
+    if super::archive::busy(id)
+        && (matches!(op, "start" | "restart" | "start-master" | "restart-master")
+            || (op.ends_with("-caves") && op != "force-caves"))
+    {
         return Err("存档任务尚未完成".into());
     }
     let config = room(root, id).join("config");
     if config.is_symlink() || read(config.join(".revision"))? != *rev {
         return Err("配置已变化，请刷新".into());
     }
+    if matches!(op, "journal" | "alerts")
+        || op.starts_with("journal:")
+        || op.starts_with("alerts:")
+        || op.starts_with("ack:")
+    {
+        return Ok(Some(journal::action(&config, op)?));
+    }
+    if matches!(op, "start" | "start-master") {
+        journal::init(&config);
+    }
     let s = session(id);
-    if *op == "logs" {
+    if op == "logs" {
         let state = s.lock().unwrap();
         let mut lines = Vec::new();
         let mut bytes = 0;
@@ -1162,17 +1388,17 @@ pub(super) fn action(root: &Path, input: &str) -> ActionResult<Option<String>> {
         )));
     }
     let mut state = s.lock().unwrap();
-    if *op == "history" {
+    if op == "history" {
         return Ok(Some(state.monitor.history()));
     }
-    if *op == "lua-test" {
+    if op == "lua-test" {
         if state.reported() != "running" || stopping() {
             return Err("请在房间就绪后再测试".into());
         }
         state.monitor.test_lua()?;
         return Ok(None);
     }
-    if *op == "players" {
+    if op == "players" {
         return Ok(Some(state.monitor.details()));
     }
     if let Some(id) = op.strip_prefix("kick:") {
@@ -1182,8 +1408,43 @@ pub(super) fn action(root: &Path, input: &str) -> ActionResult<Option<String>> {
         state.monitor.queue(id)?;
         return Ok(None);
     }
-    match *op {
-        "start" if matches!(state.phase, "" | "failed") => {
+    if expected.is_some_and(|v| v != format!("{:x}", state.rev)) {
+        return Err("运行状态已变化，请刷新后重新确认".into());
+    }
+    let op = match op {
+        "stop-master" | "restart-master" => {
+            if state.phase != "running" || !matches!(state.cave.phase, "" | "failed") {
+                return Err("洞穴运行时请先停止洞穴，或选择整房操作".into());
+            }
+            if op == "restart-master" && !state.monitor.ready("Master") {
+                return Err("地面尚未就绪".into());
+            }
+            state.cave.wanted = false;
+            if op == "stop-master" {
+                "stop"
+            } else {
+                "restart"
+            }
+        }
+        "start-caves" | "stop-caves" | "restart-caves" | "force-caves" => {
+            if stopping() {
+                return Err("应用正在停用".into());
+            }
+            supervisor::command(&mut state, op)?;
+            if op == "force-caves" {
+                drop(state);
+                alert(&s, "Caves", "warning", "管理员请求强制停止洞穴，请检查存档");
+            }
+            return Ok(None);
+        }
+        "restart" if state.phase == "running" => {
+            state.cave.wanted = state.has_caves;
+            "restart"
+        }
+        other => other,
+    };
+    match op {
+        "start" | "start-master" if matches!(state.phase, "" | "failed") && !state.worker_live => {
             let base = root.parent().ok_or(IO)?;
             let lock = disk(
                 fs::File::options()
@@ -1196,7 +1457,19 @@ pub(super) fn action(root: &Path, input: &str) -> ActionResult<Option<String>> {
             if stopping() {
                 return Err("应用正在停用".into());
             }
-            let mut plan = prepare(root, id)?;
+            state.config = Some(config.clone());
+            let mut plan = match prepare_for(root, id, op == "start") {
+                Ok(plan) => plan,
+                Err(e) => {
+                    drop(state);
+                    alert(&s, "Room", "error", &format!("启动检查失败，{e}"));
+                    return Err(e);
+                }
+            };
+            state.has_caves = plan.configured;
+            state.cave = Cave::default();
+            state.worker_live = true;
+            state.changed();
             let root = root.to_owned();
             state.phase = "starting";
             state.command = "";
@@ -1209,6 +1482,15 @@ pub(super) fn action(root: &Path, input: &str) -> ActionResult<Option<String>> {
             if thread::Builder::new()
                 .spawn(move || {
                     let _guard = lock;
+                    log(
+                        &worker,
+                        if plan.caves {
+                            "启动地面和洞穴"
+                        } else {
+                            "仅启动地面"
+                        }
+                        .into(),
+                    );
                     loop {
                         {
                             let mut state = worker.lock().unwrap();
@@ -1247,7 +1529,7 @@ pub(super) fn action(root: &Path, input: &str) -> ActionResult<Option<String>> {
                                 }
                                 Err(msg) => {
                                     plan.compat = None;
-                                    log(&worker, msg.into());
+                                    alert(&worker, "Room", "warning", msg);
                                     if restore_mods(&plan).is_err() || !plan.allow_fallback {
                                         worker.lock().unwrap().phase = "failed";
                                         break;
@@ -1266,37 +1548,55 @@ pub(super) fn action(root: &Path, input: &str) -> ActionResult<Option<String>> {
                         if !run(&plan, &worker, stopping) {
                             break;
                         }
-                        match prepare(&root, id) {
+                        let both = worker.lock().unwrap().cave.wanted;
+                        match prepare_for(&root, id, both) {
                             Ok(p) => plan = p,
                             Err(e) => {
-                                log(&worker, e);
+                                alert(&worker, "Room", "error", &e);
                                 worker.lock().unwrap().phase = "failed";
                                 break;
                             }
                         }
                     }
+                    {
+                        let mut state = worker.lock().unwrap();
+                        state.capture_id = state.capture_id.map(|n| n.wrapping_add(1));
+                        // Keep configuration and room deletion locked through the final journal flush.
+                        state.cave = Cave::default();
+                        state.monitor = monitor::Monitor::default();
+                        state.changed();
+                    }
+                    journal::flush(&config);
+                    worker.lock().unwrap().worker_live = false;
                 })
                 .is_err()
             {
+                state.worker_live = false;
                 state.phase = "failed";
+                drop(state);
+                alert(&s, "Room", "error", "无法创建房间管理线程");
                 return Err("无法创建房间管理线程".into());
             }
         }
         "restart" | "stop"
             if state.phase == "running"
-                || (*op == "stop"
+                || (op == "stop"
                     && matches!(state.phase, "starting" | "restarting" | "backoff")) =>
         {
-            state.command = if *op == "restart" { "restart" } else { "stop" };
-            state.phase = if *op == "restart" {
+            state.changed();
+            state.command = if op == "restart" { "restart" } else { "stop" };
+            state.phase = if op == "restart" {
                 "restarting"
             } else {
                 "stopping"
             };
         }
         "force" if state.phase == "timeout" => {
+            state.changed();
             state.command = "force";
             state.phase = "stopping";
+            drop(state);
+            alert(&s, "Room", "warning", "管理员请求强制停止房间，请检查存档");
         }
         _ => return Err("房间状态已变化，请刷新后重试".into()),
     }

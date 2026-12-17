@@ -471,8 +471,8 @@ pub(super) fn action(root: &Path, input: &str) -> Result<String> {
                 .ok()
                 .filter(|n| (1..=10).contains(n))
                 .ok_or("仅支持回退 1 至 10 次保存")?;
-            if runtime::status(id) != "running" {
-                return Err("请等待房间运行就绪");
+            if !runtime::can_rewind(id) {
+                return Err("请先启动已配置的世界并等待地面控制台就绪后再回档");
             }
             "回档"
         }

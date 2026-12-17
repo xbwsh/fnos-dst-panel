@@ -23,9 +23,11 @@ const themeOverrides:GlobalThemeOverrides={
   Dialog:{borderRadius:'var(--dst-radius-surface)'},
   Card:{borderRadius:'var(--dst-radius-surface)'}
 }
-const credit='v0.22.0 · 关东'
+const credit='v0.23.0 · 关东'
 const repository='https://github.com/xbwsh/fnos-dst-panel'
 const panel=usePanel()
+const unread=computed(()=>panel.rooms.reduce((n,r)=>n+(r.alertCount??0),0))
+const alertHint=computed(()=>unread.value?unread.value+' 条未读告警':'')
 const route=useRoute()
 const host=ref<HTMLElement>()
 const content=ref<HTMLElement>()
@@ -115,7 +117,10 @@ watch(visibility,v=>{if(v==='visible')reload()})
       <button v-if="compact" type="button" class="drawer-close" aria-label="关闭导航" @click="closeDrawer"><X :size="21"/></button>
     </div>
     <nav id="panel-nav" aria-label="主导航" @click="onNavClick">
-      <RouterLink to="/" title="运行概览"><LayoutDashboard/> <span>运行概览</span></RouterLink>
+      <RouterLink to="/" class="overview-link" :title="alertHint?'运行概览 · '+alertHint:'运行概览'" :aria-description="alertHint">
+        <LayoutDashboard/> <span>运行概览</span>
+        <b v-if="unread" class="nav-alert" aria-hidden="true">{{unread>99?'99+':unread}}</b>
+      </RouterLink>
       <RouterLink to="/performance" title="性能中心"><Activity/> <span>性能中心</span></RouterLink>
       <RouterLink to="/mods" title="模组管理"><Puzzle/> <span>模组管理</span></RouterLink>
       <RouterLink to="/tasks" title="任务中心 · 模组任务"><ListChecks/> <span>任务中心</span></RouterLink>

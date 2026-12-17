@@ -33,6 +33,152 @@ fn send(path: &str, headers: &str, status: u16, body: &str) -> String {
     );
     out
 }
+
+// A dedicated room keeps the existing stop/save assertions for room 2 intact.
+// Exercise the same runtime API on either side of the real daemon restart.
+fn check_shard_lifecycle(
+    base: &std::path::Path,
+    first_run: bool,
+    store: impl Fn(&str, u16) -> String,
+    overview: impl Fn() -> String,
+) {
+    if first_run {
+        store(
+            "auto\n0\n\n独立洞穴\n\nsurvival\n4\nfalse\ntrue\ntrue\nset\nfake-password\nglobal\n",
+            200,
+        );
+    }
+    let rev = std::fs::read_to_string(base.join("rooms/room-006/config/.revision")).unwrap();
+    let dir = base.join("worlds/room-006");
+    let op = |name: &str, status| store(&format!("runtime\n6\n{rev}\n{name}"), status);
+    let card = || {
+        let all = overview();
+        let row = all
+            .split_once(r#""id":6,"rev":"#)
+            .expect("missing room 6")
+            .1;
+        row.split_once(r#""worldM":"#).unwrap().0.to_string()
+    };
+    let wait = |query: &str, expected: &[&str]| {
+        let mut data = String::new();
+        for _ in 0..160 {
+            data = if query.is_empty() {
+                card()
+            } else {
+                op(query, 200)
+            };
+            assert!(!data.contains("fake-"), "secret in {query}");
+            if expected.iter().all(|s| data.contains(s)) {
+                return data;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("missing {expected:?} in {query}: {data}")
+    };
+    if !first_run {
+        wait("alerts", &[r#""ack":true"#, r#""shard":"Caves""#]);
+        wait("", &[r#""alertCount":0"#]);
+        let history = wait("journal:Caves:", &["cave fault marker", "READY Caves"]);
+        assert!(!history.contains("READY Master"));
+        println!("SHARD_HISTORY_RESTORED_OK");
+        return;
+    }
+    let pid = |shard: &str| std::fs::read_to_string(dir.join(shard).join("pid")).unwrap();
+    let master_alone = [
+        r#""masterPhase":"running""#,
+        r#""cavesPhase":"""#,
+        r#""phase":"running""#,
+    ];
+    let both = [r#""masterPhase":"running""#, r#""cavesPhase":"running""#];
+    op("start-caves", 409);
+    store("runtime\n6\nwrong-revision\nstart-master", 409);
+    op("start-master", 200);
+    wait("", &master_alone);
+    assert!(!dir.join("Caves/pid").exists());
+    op("start-caves:invalid", 409);
+    let original = pid("Master");
+    let runtime_rev = card()
+        .split_once(r#""runtimeRev":""#)
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+    op(&format!("restart-master:{runtime_rev}"), 200);
+    wait("", &master_alone);
+    let master = pid("Master");
+    assert_ne!(master, original);
+    // The visible phase and room config revision are the same, but a
+    // confirmation from the old process must not affect its successor.
+    op(&format!("start-caves:{runtime_rev}"), 409);
+    assert!(!dir.join("Caves/pid").exists());
+    let master_saves = || std::fs::read_to_string(dir.join("Master/saves")).unwrap();
+    assert_eq!(master_saves().lines().count(), 1);
+    op("start-caves", 200);
+    wait("", &both);
+    op("start-caves", 409);
+    op("stop-master", 409);
+    op("restart-master", 409);
+    op("force-caves", 409);
+    let cave = pid("Caves");
+    op("restart-caves", 200);
+    wait("", &both);
+    assert_ne!(pid("Caves"), cave);
+    op("stop-caves", 200);
+    wait("", &master_alone);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("Caves/saves"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    wait("", &[r#""alertCount":0"#]);
+    op("start-caves", 200);
+    wait("", &both);
+    let before = pid("Caves");
+    let crash = || {
+        std::fs::write(dir.join("Caves/crash-on-probe"), "1").unwrap();
+        wait(
+            "",
+            &[r#""cavesPhase":"backoff""#, r#""masterPhase":"running""#],
+        );
+        assert_eq!(pid("Master"), master);
+    };
+    crash();
+    wait("", &both);
+    assert_ne!(pid("Caves"), before);
+    crash();
+    op("stop-caves", 200);
+    wait("", &master_alone);
+    assert_eq!(pid("Master"), master);
+    assert_eq!(master_saves().lines().count(), 1);
+    op("stop-master", 200);
+    wait("", &[r#""phase":"""#, r#""masterPhase":"""#]);
+    assert_eq!(master_saves().lines().count(), 2);
+    let history = wait("journal:Master:", &["READY Master"]);
+    assert!(!history.contains("READY Caves"));
+    wait("journal:Caves:", &["cave fault marker", "READY Caves"]);
+    let alerts = wait("alerts", &[r#""shard":"Caves""#, r#""ack":false"#]);
+    let id = alerts
+        .split_once(r#""records":["#)
+        .unwrap()
+        .1
+        .split_once(r#""id":""#)
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    assert!(!id.is_empty());
+    assert!(op(&format!("ack:{id}"), 200).contains(r#""accepted":true"#));
+    wait("", &[r#""alertCount":0"#]);
+    let record = wait("alerts", &[r#""ack":true"#]);
+    assert!(!record.contains(r#""ack":false"#));
+    println!("ISOLATED_CAVES_OK");
+}
+
 fn main() {
     let admin = "X-Trim-Userid: 1000\r\nX-Trim-Isadmin: true\r\nX-Trim-Username: test\r\n";
     let api = "/app/dstpanel/api/snapshot";
@@ -817,9 +963,15 @@ if test -f /tmp/crash-solo && test "$7" = room-001; then exit 17; fi
 if test -f /tmp/crash-auto && test "$7" = room-003; then exit 17; fi
 cat "$3/$5/$7/cluster_token.txt"
 echo
+if test "$7" = room-006; then echo "fake-password"; fi
 echo "READY $9"
 echo $$ > "$dir/pid"
 while read -r command; do
+if test "$7/$9" = room-006/Caves && test -f "$dir/crash-on-probe"; then
+  rm "$dir/crash-on-probe"
+  echo "cave fault marker"
+  exit 18
+fi
 case "$command" in
 "local k="*"print(k..'B')"*)
  marker=$(echo "$command" | cut -d "'" -f 2)
@@ -985,6 +1137,9 @@ echo saved >> "$dir/saves"
             store("engine\nremove", 409);
             println!("JIT_FALLBACK_OK");
         }
+        check_shard_lifecycle(&base, first.contains("\"installed\":false"), store, || {
+            request(rooms, admin, 200)
+        });
         let single_rev =
             std::fs::read_to_string(base.join("rooms/room-001/config/.revision")).unwrap();
         let single = |op: &str| store(&format!("runtime\n1\n{single_rev}\n{op}"), 200);

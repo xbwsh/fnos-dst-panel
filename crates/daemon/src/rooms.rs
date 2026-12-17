@@ -160,7 +160,7 @@ fn summary(root: &Path, id: u16) -> Result<Option<String>> {
         starvejit(&p),
         !p.join(".strict").is_file(),
         mods::summary(&p)?,
-        runtime::overview(id),
+        runtime::overview(id, &p),
         world::summary(root, id, &p)?
     )))
 }
@@ -247,6 +247,7 @@ fn delete_room(root: &Path, input: &str) -> Result<()> {
         return Err(IO);
     }
     runtime::forget(id);
+    runtime::forget_journal(&dir.join("config"));
     archive::forget(id);
     // Renaming committed the deletion. Failed cleanup will be retried by recovery.
     let _ = fs::remove_dir_all(dest);
